@@ -24,18 +24,18 @@ import { infraIconDataUri, infraIconId, registerInfraMapIcons, updateInfraIcons 
 import { translations, type Language } from './lib/i18n'
 
 const INITIAL_CAMERA = { center: [24.9414, 60.1719] as [number, number], zoom: 12.7, pitch: 58, bearing: -17 }
-const TERRAIN_SOURCE_ID = 'egyrail-terrain-rgb-v2'
-const SELECTED_SOURCE_ID = 'egyrail-selected-rail'
-const SELECTED_LAYER_ID = 'egyrail-selected-rail-line'
-const SELECTED_PULSE_LAYER_ID = 'egyrail-selected-rail-pulse'
-const TRAIN_SOURCE_ID = 'egyrail-finland-live-trains'
-const TRAIN_LAYER_ID = 'egyrail-finland-live-trains-dot'
+const TERRAIN_SOURCE_ID = 'reliq-terrain-rgb-v2'
+const SELECTED_SOURCE_ID = 'reliq-selected-rail'
+const SELECTED_LAYER_ID = 'reliq-selected-rail-line'
+const SELECTED_PULSE_LAYER_ID = 'reliq-selected-rail-pulse'
+const TRAIN_SOURCE_ID = 'reliq-finland-live-trains'
+const TRAIN_LAYER_ID = 'reliq-finland-live-trains-dot'
 const TRAIN_ROUTE_SOURCE = 'trailo-train-route'
 const TRAIN_ROUTE_LINE = 'trailo-train-route-line'
 const TRAIN_ROUTE_PULSE = 'trailo-train-route-pulse'
 const TRAIN_ROUTE_HIT = 'trailo-train-route-hit'
 const TRAIN_SELECTION_ID = 'trailo-selected-train'
-const TRAIN_PULSE_LAYER_ID = 'egyrail-finland-live-trains-pulse'
+const TRAIN_PULSE_LAYER_ID = 'reliq-finland-live-trains-pulse'
 const MAPTILER_TERRAIN_URL =
   'https://api.maptiler.com/tiles/terrain-rgb-v2/tiles.json?key=Nql6u8cRIJKqwcmN7dM6'
 const RAIL_LAYERS = ['Railway', 'Railway dash', 'Transit', 'Transit tunnel']
