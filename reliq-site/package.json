@@ -1,0 +1,10 @@
+{
+  "name":"reliq-site",
+  "private":true,
+  "type":"module",
+  "scripts":{
+    "dev":"node tools/site.mjs",
+    "build":"node tools/site.mjs build",
+    "preview":"node tools/site.mjs preview"
+  }
+}

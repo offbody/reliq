@@ -1,0 +1,9 @@
+.reliq-pat
+.env.reliq.local
+
+# Local dependencies and build output
+node_modules/
+dist/
+reliq-site/dist/
+reliq/dist/
+**/.vite/

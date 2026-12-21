@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ru" data-type="software" data-radius="soft" data-buttons="pill" data-motion>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <title>Релик — движение поездов на 3D-карте</title>
+  <meta name="description" content="Следите за поездами на карте Релик. Сверяйте время прибытия с расписанием и изучайте пути, стрелки и платформы.">
+  <meta name="theme-color" content="#ffffff">
+  <meta property="og:title" content="Релик — движение поездов на 3D-карте">
+  <meta property="og:description" content="Маршруты поездов и железнодорожная инфраструктура на одной карте.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="media/helsinki.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="media/mark.svg" type="image/svg+xml">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="media/Geist-Regular.woff2">
+  <link rel="preload" as="image" href="media/helsinki.jpg">
+  <link rel="stylesheet" href="kit/system.css">
+  <link rel="stylesheet" href="kit/motion/motion.css">
+  <link rel="stylesheet" href="site.css">
+  <script>document.documentElement.classList.add('m-enter','mo-js');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700);setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+</head>
+<body>
+  <a class="skip-link" href="#top">Перейти к содержимому</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v18m-8-8 8 8 8-8"/></symbol>
+    <symbol id="train" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="17" rx="5"/><path d="m8 19-2 3m10-3 2 3M8 3v4a4 4 0 0 0 8 0V3m-8 12h.5m7 0h.5"/></symbol>
+    <symbol id="target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3.5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8Z" fill="currentColor"/></symbol>
+  </svg>
+  <header class="nav nav--centre">
+    <nav class="wrap nav__bar" aria-label="Основная навигация">
+      <a href="#top" class="nav__logo"><img src="media/reliq-logo-ru.svg" width="96" height="36" alt="Релик"></a>
+      <div class="nav__links" id="links">
+        <div class="nav__item"><a class="nav__link" href="#trains">Поезда</a></div>
+        <div class="nav__item"><a class="nav__link" href="#follow">Слежение</a></div>
+        <div class="nav__item"><a class="nav__link" href="#infra">Заявки</a></div>
+        <div class="nav__item"><a class="nav__link" href="#camera">3D-вид</a></div>
+      </div>
+      <div class="nav__actions"><a class="btn btn--primary" href="/app/">Демо-режим <svg class="ico" aria-hidden="true"><use href="#out"/></svg></a></div>
+      <button type="button" class="nav__toggle" aria-controls="links" aria-expanded="false" aria-label="Меню"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+    </nav>
+  </header>
+  <main id="top">
+    <section class="hero hero--film" data-enter aria-labelledby="headline">
+      <div class="landscape" aria-hidden="true">
+        <video muted playsinline loop preload="none" poster="media/helsinki.jpg" width="1600" height="900" src="media/helsinki.mp4"></video>
+        <div class="tag station"><svg class="ico"><use href="#train"/></svg>IC 26<span>8 км/ч</span></div>
+        <div class="tag approach"><svg class="ico"><use href="#train"/></svg>IC 966<span>36 км/ч</span></div>
+        <div class="tag facility platform-tag"><svg class="ico" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="9" rx="1.5"/><path d="M4 19h16M7 14v5M17 14v5"/></svg>Платформа <span>1</span></div>
+        <div class="tag facility switch-tag"><svg class="ico" viewBox="0 0 24 24"><path id="rail-switch" d="M7.5 21.5V14C7.5 9 12 7 18 3M7.5 14C7.5 9 7 6 6 3M3 3h6M15 3h6"/></svg>Стрелка <span>V244</span></div>
+      </div>
+      <div class="wrap">
+        <div class="hero-text">
+          <h1 id="headline" data-enter-whole>Система слежения<br>за ЖД-трафиком Релик</h1>
+          <p class="lead">Отслеживание статуса поездов, их рейсов, а также железнодорожной инфраструктуры в реальном времени</p>
+          <div class="btn-row">
+            <a class="btn btn--primary" href="/app/">Демо-режим <svg class="ico" aria-hidden="true"><use href="#out"/></svg></a>
+            <a class="tour" href="#trains">Как это работает <svg class="ico" aria-hidden="true"><use href="#down"/></svg></a>
+          </div>
+        </div>
+        <div class="film-controls">
+          <button type="button" id="playback" aria-label="Воспроизвести видео" hidden><svg class="ico" aria-hidden="true"><use href="#play"/></svg></button>
+        </div>
+      </div>
+    </section>
+    <section class="section feature" id="trains">
+      <div class="wrap">
+        <div class="copy">
+          <h2>Данные рейса в реальном времени</h2>
+          <p>В карточке поезда собраны скорость, расписание и статус рейса. Релик запрашивает новые координаты каждые 15 секунд.</p>
+        </div>
+        <figure class="frame service">
+          <img class="backdrop" loading="lazy" src="media/central.jpg" alt="" width="1600" height="900">
+          <div class="ticket" id="ticket">
+            <div class="service-name"><svg class="ico" aria-hidden="true"><use href="#train"/></svg><span id="number">IC 966</span><small>Запись рейса</small></div>
+            <div class="reading">
+              <div><div class="speed"><span id="speed">36</span><small>км/ч</small></div><span class="status">В пути</span></div>
+              <img loading="lazy" src="media/train-img.svg" alt="" width="220" height="124">
+            </div>
+            <div class="schedule"><span>Отправление<small id="departure">17:34</small></span><span>Прибытие<small id="arrival">19:40</small></span></div>
+            <div class="track" aria-hidden="true"><img loading="lazy" src="media/train-traction.svg" alt="" width="32" height="32"></div>
+            <div class="service-foot">Статус рейса <span>По расписанию</span></div>
+          </div>
+
+        </figure>
+      </div>
+    </section>
+    <section class="section feature reverse" id="follow">
+      <div class="wrap">
+        <div class="copy">
+          <h2>Треккинг с привязкой к поезду</h2>
+          <p>Камера следует за выбранным поездом и удерживает его в центре карты. Цветная линия показывает, по какому пути он движется.</p>
+        </div>
+        <figure class="frame following">
+          <div id="route-map">
+            <svg viewBox="0 0 1600 900" role="img" aria-label="Демонстрация движения поезда по выделенному участку">
+              <image href="media/route.jpg" width="1600" height="900"/>
+              <path id="line" pathLength="100"/>
+              <use href="#line" class="pulse" stroke="#53ffeb" />
+              <g id="vehicle">
+                <circle r="37" fill="#ff91784d"/>
+                <circle r="20" fill="#fff" stroke="#10192e" stroke-width="4"/>
+                <circle r="12" fill="#ff9178"/>
+              </g>
+            </svg>
+          </div>
+          <div class="demo-label"><svg class="ico" aria-hidden="true"><use href="#target"/></svg><span>Весь участок</span></div>
+        </figure>
+      </div>
+    </section>
+    <section class="section feature" id="infra">
+      <div class="wrap">
+        <div class="copy">
+          <h2>Управление состоянием дороги через CRM</h2>
+          <p>Отмечайте неисправности в карточках путей, стрелок и платформ. Заявки попадают на канбан-доску, где можно следить за ходом работ.</p>
+          <a class="board-link" href="/app/#requests">Посмотреть заявки <svg class="ico" aria-hidden="true"><use href="#out"/></svg></a>
+        </div>
+        <figure class="frame layers">
+          <img class="backdrop" loading="lazy" src="media/layer-1.jpg" width="1280" height="720" alt="Стрелочные переводы на карте">
+          <div class="mini-request">
+            <div class="asset"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><use href="#rail-switch"/></svg>
+              <span>Стрелка V471<small>Идентификатор · DEMO-2841</small></span></div>
+            <div class="change"><span class="ok">Без замечаний</span><span class="fault">Поломка</span></div>
+            <p>Нет подтверждения положения стрелки.</p>
+            <div class="byline"><span>Инспектор</span><span class="stage">Создать заявку</span></div>
+          </div>
+        </figure>
+      </div>
+    </section>
+    <section class="section feature reverse" id="camera">
+      <div class="wrap">
+        <div class="copy">
+          <h2>От плана к 3D-виду</h2>
+          <p>На плане видно, как расходятся пути. Объёмный вид помогает оценить расположение вокзала, соседних зданий и подходов к платформам.</p>
+        </div>
+        <figure class="frame camera-view">
+          <video muted playsinline loop preload="none" poster="media/angle.jpg" src="media/angle.mp4?v=2" width="1056" height="594" aria-label="Смена угла обзора над вокзалом"></video>
+          <div class="demo-label"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5ZM2 14l10 5 10-5"/></svg>Наклон <span>0°</span></div>
+        </figure>
+      </div>
+    </section>
+  </main>
+  <footer class="end">
+    <div class="wrap">
+      <div class="credits">
+        <a href="#top" aria-label="Релик, в начало"><img src="media/reliq-logo-ru.svg" alt="Релик" width="96" height="32"></a>
+        <a href="https://www.digitraffic.fi/en/railway-traffic/">Fintraffic / Digitraffic</a>
+        <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+        <a href="https://www.maptiler.com/copyright/">© MapTiler</a>
+        <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>
+        <a class="btn btn--primary" href="/app/">Демо-режим <svg class="ico" aria-hidden="true"><use href="#out"/></svg></a>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="kit/system.js"></script>
+  <script type="module" src="kit/motion/motion.js"></script>
+  <script type="module" src="site.js"></script>
+</body>
+</html>
