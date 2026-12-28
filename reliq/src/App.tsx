@@ -19,7 +19,7 @@ import { loadTrainRoute } from './lib/train-route'
 import { readSceneSettings, SETTINGS_KEY } from './lib/scene-settings'
 import { courseBetween, LocomotiveMarker } from './lib/locomotive'
 import { INFRA_ENTITIES, INFRA_HIT_LAYER_IDS, INFRA_LAYER_IDS, infraLayerId, infraSourceId,
-  isInfraAreaKind, loadInfraData, type InfraEntity } from './lib/infra-api'
+  isInfraAreaKind, loadInfraData, type InfraEntity, type InfraKind, type InfraLayer } from './lib/infra-api'
 import { infraIconDataUri, infraIconId, registerInfraMapIcons, updateInfraIcons } from './lib/infra-icons'
 import { translations, type Language } from './lib/i18n'
 
@@ -41,6 +41,10 @@ const MAPTILER_TERRAIN_URL =
 const RAIL_LAYERS = ['Railway', 'Railway dash', 'Transit', 'Transit tunnel']
 type TrainMode = 'dot' | 'locomotive'
 type InfraMode = 'point' | 'icon'
+type InfraStatus =
+  | { state: 'hidden' | 'zoom' | 'timeout' | 'error' }
+  | { state: 'loading'; completed: number }
+  | { state: 'ready'; completed: number; objects: number }
 
 type LayerGroup = {
   id: string
@@ -146,6 +150,23 @@ function formatTime(value?: string) {
 
 const RequestBoard = memo(Board)
 
+const InfraLegend = memo(function InfraLegend({ language }: { language: Language }) {
+  const copy = translations[language]
+  return (
+    <aside className="infra-legend" aria-labelledby="infra-legend-title">
+      <p id="infra-legend-title">{copy.infraLegend}</p>
+      <ul>
+        {INFRA_ENTITIES.map(({ kind, color }) => (
+          <li key={kind}>
+            <img src={infraIconDataUri(kind, color)} width={24} height={24} alt="" />
+            {copy.infraKinds[kind]}
+          </li>
+        ))}
+      </ul>
+    </aside>
+  )
+})
+
 function formatCoordinates([longitude, latitude]: [number, number]) {
   return `${latitude.toFixed(4)}° N, ${longitude.toFixed(4)}° E`
 }
@@ -190,8 +211,8 @@ export function App() {
   const liveTrainRef = useRef<(id: string) => TrainLocation | undefined>(() => undefined)
   const [stationNames, setStationNames] = useState<Map<string, string>>(new Map())
   const [trainFeedStatus, setTrainFeedStatus] = useState('Loading telemetry')
-  const [infraFeedStatus, setInfraFeedStatus] = useState('Loading current view')
-  const infraEntitiesRef = useRef<Map<string, () => InfraEntity>>(new Map())
+  const [infraStatus, setInfraStatus] = useState<InfraStatus>({ state: 'hidden' })
+  const infraLayersRef = useRef(new Map<InfraKind, InfraLayer>())
   const clearRailRef = useRef<() => void>(() => undefined)
   const [panelOpen, setPanelOpen] = useState(false)
   const panel = useRef<HTMLElement>(null)
@@ -550,50 +571,22 @@ export function App() {
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-width': 3.2, 'line-gradient': selectionPulseGradient(0) as never },
       })
-      map.addSource(TRAIN_SOURCE_ID, {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      })
-      map.addLayer({
-        id: TRAIN_PULSE_LAYER_ID,
-        type: 'circle',
-        source: TRAIN_SOURCE_ID,
-        paint: {
-          'circle-color': 'hsl(13, 100%, 72%)',
-          'circle-opacity': 0.18,
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 6, 10, 12, 14, 18],
-        },
-      })
-      map.addLayer({
-        id: TRAIN_LAYER_ID,
-        type: 'circle',
-        source: TRAIN_SOURCE_ID,
-        paint: {
-          'circle-color': 'hsl(13, 100%, 72%)',
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3.5, 10, 5, 14, 7],
-          'circle-stroke-color': 'hsl(215, 19%, 44%)',
-          'circle-stroke-width': 1.6,
-        },
-      })
-
-      map.addLayer({ id: TRAIN_SELECTION_ID, type: 'circle', source: TRAIN_SOURCE_ID,
-        filter: ['==', ['get', 'trainNumber'], -1],
-        paint: { 'circle-radius': 13, 'circle-color': '#ffffff', 'circle-opacity': 0.15, 'circle-stroke-color': '#0f172a', 'circle-stroke-width': 2 } })
       map.addSource(TRAIN_ROUTE_SOURCE, { type: 'geojson', lineMetrics: true, data: { type: 'FeatureCollection', features: [] } })
       map.addLayer({ id: TRAIN_ROUTE_LINE, type: 'line', source: TRAIN_ROUTE_SOURCE,
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#FFA600', 'line-width': 5, 'line-opacity': 0.9 } }, TRAIN_PULSE_LAYER_ID)
+        paint: { 'line-color': '#FFA600', 'line-width': 5, 'line-opacity': 0.9 } })
       map.addLayer({ id: TRAIN_ROUTE_PULSE, type: 'line', source: TRAIN_ROUTE_SOURCE,
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-width': 2.4, 'line-gradient': selectionPulseGradient(0) as never } }, TRAIN_PULSE_LAYER_ID)
+        paint: { 'line-width': 2.4, 'line-gradient': selectionPulseGradient(0) as never } })
       map.addLayer({ id: TRAIN_ROUTE_HIT, type: 'line', source: TRAIN_ROUTE_SOURCE,
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#000000', 'line-width': 18, 'line-opacity': 0.01 } }, TRAIN_PULSE_LAYER_ID)
+        paint: { 'line-color': '#000000', 'line-width': 18, 'line-opacity': 0.01 } })
       await registerInfraMapIcons(map, () => !disposed && !boardVisible.current)
       if (disposed) return
       for (const definition of INFRA_ENTITIES) {
         const source = infraSourceId(definition.kind)
-        map.addSource(source, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+        const cached = infraLayersRef.current.get(definition.kind)
+        map.addSource(source, { type: 'geojson', data: cached?.data ?? { type: 'FeatureCollection', features: [] } })
         if (isInfraAreaKind(definition.kind)) map.addLayer({
           id: infraLayerId(definition.kind, 'fill'), type: 'fill', source,
           paint: { 'fill-color': definition.color, 'fill-opacity': 0.14 },
@@ -645,7 +638,38 @@ export function App() {
           paint: { 'text-color': '#334155', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
         }, TRAIN_ROUTE_LINE)
       }
-      map.getCanvas().style.cursor = 'default' 
+      // Draw live markers last, above infrastructure symbols, labels and routes.
+      map.addSource(TRAIN_SOURCE_ID, {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      })
+      map.addLayer({
+        id: TRAIN_PULSE_LAYER_ID,
+        type: 'circle',
+        source: TRAIN_SOURCE_ID,
+        paint: {
+          'circle-pitch-scale': 'viewport',
+          'circle-color': 'hsl(13, 100%, 72%)',
+          'circle-opacity': 0.18,
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 6, 10, 12, 14, 18],
+        },
+      })
+      map.addLayer({
+        id: TRAIN_LAYER_ID,
+        type: 'circle',
+        source: TRAIN_SOURCE_ID,
+        paint: {
+          'circle-pitch-scale': 'viewport',
+          'circle-color': 'hsl(13, 100%, 72%)',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3.5, 10, 5, 14, 7],
+          'circle-stroke-color': 'hsl(215, 19%, 44%)',
+          'circle-stroke-width': 1.6,
+        },
+      })
+      map.addLayer({ id: TRAIN_SELECTION_ID, type: 'circle', source: TRAIN_SOURCE_ID,
+        filter: ['==', ['get', 'trainNumber'], -1],
+        paint: { 'circle-pitch-scale': 'viewport', 'circle-radius': 13, 'circle-color': '#ffffff', 'circle-opacity': 0.15, 'circle-stroke-color': '#0f172a', 'circle-stroke-width': 2 } })
+      map.getCanvas().style.cursor = 'default'
       void refreshTrainLocations()
       syncAnimation.current = syncFrames
       document.addEventListener('visibilitychange', syncFrames)
@@ -663,7 +687,17 @@ export function App() {
       setMapTicket(null)
       setLocationFailed(false)
       if (!map.getLayer(TRAIN_LAYER_ID)) return
-      const [trainFeature] = map.queryRenderedFeatures(event.point, { layers: [TRAIN_LAYER_ID] })
+      // Use the visible halo as the hit target. At stations several can overlap.
+      let trainFeature: MapGeoJSONFeature | undefined
+      let nearest = Infinity
+      for (const hit of map.queryRenderedFeatures(event.point, { layers: [TRAIN_PULSE_LAYER_ID] })) {
+        if (hit.geometry.type !== 'Point') continue
+        const distance = event.point.distSqr(map.project(hit.geometry.coordinates as Coordinates))
+        if (distance < nearest) {
+          nearest = distance
+          trainFeature = hit
+        }
+      }
       if (trainFeature?.geometry.type === 'Point') {
         const properties = trainFeature.properties
         const location: TrainLocation = {
@@ -692,7 +726,8 @@ export function App() {
       const infraFeature = hits.find(hit => hit.layer.id.endsWith('-icon')) ??
         hits.find(hit => infraLayers.includes(hit.layer.id))
       const infraKey = infraFeature ? propertyOf(infraFeature, 'infraKey') : undefined
-      const infraEntity = infraKey ? infraEntitiesRef.current.get(infraKey)?.() : undefined
+      const infraKind = infraFeature ? propertyOf(infraFeature, 'infraKind') as InfraKind : undefined
+      const infraEntity = infraKey && infraKind ? infraLayersRef.current.get(infraKind)?.entities.get(infraKey)?.() : undefined
       if (infraEntity) {
         clearRailRef.current()
         setSelectedTrain(null)
@@ -713,7 +748,7 @@ export function App() {
     })
     // Delegated mouseenter/leave runs a separate hit test per listener.
     // Coalesce pointer events and query all interactive layers in one pass.
-    const hoverLayers = [TRAIN_LAYER_ID, TRAIN_ROUTE_HIT, ...INFRA_HIT_LAYER_IDS]
+    const hoverLayers = [TRAIN_PULSE_LAYER_ID, TRAIN_ROUTE_HIT, ...INFRA_HIT_LAYER_IDS]
     let hoverFrame = 0
     let hoverPoint: maplibregl.Point
     let routeHovered = false
@@ -734,7 +769,8 @@ export function App() {
         if (disposed || boardVisible.current) return
         const layers = hoverLayers.filter(id => map.getLayer(id) && map.getLayoutProperty(id, 'visibility') !== 'none')
         const hits = map.queryRenderedFeatures(hoverPoint, { layers })
-        setHover(hits.length > 0, hits.some(hit => hit.layer.id === TRAIN_ROUTE_HIT))
+        const overTrain = hits.some(hit => hit.layer.id === TRAIN_PULSE_LAYER_ID)
+        setHover(hits.length > 0, !overTrain && hits.some(hit => hit.layer.id === TRAIN_ROUTE_HIT))
       })
     })
     map.on('mouseout', () => {
@@ -771,100 +807,102 @@ export function App() {
 
   useEffect(() => {
     const map = mapRef.current
-    if (!ready || !map || !map.getSource(infraSourceId('track'))) return
-    const enabled = layers['infra-assets']
-    let controller: AbortController | null = null
-    let timer: number | null = null
-    let loadedBounds: maplibregl.LngLatBounds | null = null
-    let disposed = false
-    let loading = false
-    let belowMinZoom = false
-
-    const clearSources = () => {
-      for (const definition of INFRA_ENTITIES) {
-        const source = map.getSource(infraSourceId(definition.kind)) as maplibregl.GeoJSONSource | undefined
-        source?.setData({ type: 'FeatureCollection', features: [] })
-      }
-      infraEntitiesRef.current = new Map()
+    if (!map) return
+    const cache = infraLayersRef.current
+    const clearLayer = (kind: InfraKind) => {
+      if (!cache.delete(kind)) return
+      map.getSource<maplibregl.GeoJSONSource>(infraSourceId(kind))?.setData({ type: 'FeatureCollection', features: [] })
     }
-
-    if (!enabled) {
+    const clearSources = () => cache.forEach((_, kind) => clearLayer(kind))
+    if (!layers['infra-assets']) {
       clearSources()
-      setInfraFeedStatus('Layer hidden')
+      setInfraStatus({ state: 'hidden' })
       return
     }
 
-    const viewInsideLoadedArea = () => {
-      if (!loadedBounds) return false
-      const view = map.getBounds()
-      return loadedBounds.contains(view.getSouthWest())
-        && loadedBounds.contains(view.getNorthEast())
-        && loadedBounds.contains(view.getNorthWest())
-        && loadedBounds.contains(view.getSouthEast())
-    }
+    let controller: AbortController | undefined
+    let timer: number | undefined
+    let area: maplibregl.LngLatBounds | undefined
+    let disposed = false
+    let belowMinZoom = false
+    let retryAfter = 0
 
     const refresh = async () => {
-      if (disposed || loading || viewInsideLoadedArea()) return
+      if (disposed) return
       if (map.getZoom() < 10) {
         if (belowMinZoom) return
         belowMinZoom = true
-        loadedBounds = null
+        controller?.abort()
+        area = undefined
         clearSources()
-        setInfraFeedStatus('Zoom in to load infrastructure')
+        setInfraStatus({ state: 'zoom' })
         return
       }
       belowMinZoom = false
+      const bounds = map.getBounds()
+      // Auto-rotation emits move continuously. Reuse even an in-flight area.
+      if (area?.contains(bounds.getSouthWest()) && area.contains(bounds.getNorthEast()) && (!retryAfter || performance.now() < retryAfter)) return
+      if (controller && !controller.signal.aborted && area?.contains(map.getCenter())) return
+      retryAfter = 0
+
       controller?.abort()
       controller = new AbortController()
-      loading = true
-      const requestController = controller
-      const hardTimeout = window.setTimeout(() => requestController.abort(), 24_000)
-      const bounds = map.getBounds()
-      const longitudePadding = Math.max(0.01, (bounds.getEast() - bounds.getWest()) * 0.45)
-      const latitudePadding = Math.max(0.006, (bounds.getNorth() - bounds.getSouth()) * 0.45)
-      const requestBounds: [number, number, number, number] = [
-        bounds.getWest() - longitudePadding,
-        bounds.getSouth() - latitudePadding,
-        bounds.getEast() + longitudePadding,
-        bounds.getNorth() + latitudePadding,
-      ]
-      setInfraFeedStatus('Loading current view…')
+      const { signal } = controller
+      const padX = Math.max(0.01, (bounds.getEast() - bounds.getWest()) * 0.45)
+      const padY = Math.max(0.006, (bounds.getNorth() - bounds.getSouth()) * 0.45)
+      area = new maplibregl.LngLatBounds(
+        [bounds.getWest() - padX, bounds.getSouth() - padY],
+        [bounds.getEast() + padX, bounds.getNorth() + padY],
+      )
+      const received = new Set<InfraKind>()
+      setInfraStatus({ state: 'loading', completed: 0 })
       try {
-        const data = await loadInfraData(requestBounds, requestController.signal, (completed, total, objects) => {
-          if (!disposed && !requestController.signal.aborted) setInfraFeedStatus(`${objects.toLocaleString('en-GB')} objects · loading ${completed}/${total}`)
-        })
-        if (disposed || requestController.signal.aborted) return
-        for (const definition of INFRA_ENTITIES) {
-          const source = map.getSource(infraSourceId(definition.kind)) as maplibregl.GeoJSONSource | undefined
-          source?.setData((data.collections.get(definition.kind) ?? { type: 'FeatureCollection', features: [] }) as never)
+        const { completed, objects, timedOut } = await loadInfraData(
+          [area.getWest(), area.getSouth(), area.getEast(), area.getNorth()], signal,
+          (layer, completed) => {
+            const { kind } = layer
+            received.add(kind)
+            cache.set(kind, layer)
+            // Responses received before map.load become the initial source data.
+            map.getSource<maplibregl.GeoJSONSource>(infraSourceId(kind))?.setData(layer.data)
+            setSelectedInfra(previous => previous?.kind === kind ? layer.entities.get(previous.key)?.() ?? previous : previous)
+            setInfraStatus({ state: 'loading', completed })
+          },
+        )
+        if (signal.aborted) return
+        if (!completed) {
+          retryAfter = performance.now() + 15_000
+          setInfraStatus({ state: timedOut ? 'timeout' : 'error' })
+          return
         }
-        infraEntitiesRef.current = data.entities
-        setSelectedInfra(previous => previous ? data.entities.get(previous.key)?.() ?? previous : null)
-        loadedBounds = new maplibregl.LngLatBounds([requestBounds[0], requestBounds[1]], [requestBounds[2], requestBounds[3]])
-        const partial = data.successfulRequests < INFRA_ENTITIES.length ? ` · ${data.successfulRequests}/${INFRA_ENTITIES.length} feeds` : ''
-        setInfraFeedStatus(`${data.total.toLocaleString('en-GB')} objects in view${partial}`)
-        if (!viewInsideLoadedArea()) scheduleRefresh()
-      } catch (error) {
-        if (!disposed) setInfraFeedStatus(error instanceof DOMException && error.name === 'AbortError' ? 'Infra API timed out · move map to retry' : 'Infra API unavailable')
+        for (const kind of cache.keys()) if (!received.has(kind)) clearLayer(kind)
+        setInfraStatus({ state: 'ready', completed, objects })
+        const view = map.getBounds()
+        if (!area.contains(view.getSouthWest()) || !area.contains(view.getNorthEast())) scheduleRefresh()
+      } catch {
+        if (!signal.aborted) {
+          retryAfter = performance.now() + 15_000
+          setInfraStatus({ state: 'error' })
+        }
       } finally {
-        window.clearTimeout(hardTimeout)
-        loading = false
+        if (!signal.aborted) controller = undefined
       }
     }
 
     const scheduleRefresh = () => {
-      if (timer !== null) return
-      timer = window.setTimeout(() => { timer = null; void refresh() }, 650)
+      if (timer !== undefined) return
+      timer = window.setTimeout(() => { timer = undefined; void refresh() }, 350)
     }
     map.on('move', scheduleRefresh)
-    void refresh()
+    // Start alongside the basemap, skipping the discarded StrictMode mount.
+    queueMicrotask(() => void refresh())
     return () => {
       disposed = true
       controller?.abort()
-      if (timer !== null) window.clearTimeout(timer)
+      window.clearTimeout(timer)
       map.off('move', scheduleRefresh)
     }
-  }, [ready, layers['infra-assets']])
+  }, [layers['infra-assets']])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1003,7 +1041,7 @@ export function App() {
         selectRailRef.current({...target.rail, identifier:asset.identifier, name:asset.title})
       } else if (target?.type === 'infra' && validPosition(target.coordinates)) {
         focus(target.coordinates)
-        setSelectedInfra(infraEntitiesRef.current.get(target.entity.key)?.() ?? target.entity)
+        setSelectedInfra(infraLayersRef.current.get(target.entity.kind)?.entities.get(target.entity.key)?.() ?? target.entity)
         setSelectedInfraCoordinates(target.coordinates)
       } else if (target?.type === 'demo-train') {
         focus(target.coordinates)
@@ -1107,16 +1145,20 @@ export function App() {
   const localizedTrainFeedStatus = trainFeedStatus.startsWith('Updated ')
     ? `${copy.updated} ${trainFeedStatus.slice(8)}`
     : trainFeedStatus === 'Digitraffic unavailable' ? copy.digitrafficUnavailable : copy.loadingTelemetry
+  const infraProgress = infraStatus.state === 'loading' ? `${infraStatus.completed}/${INFRA_ENTITIES.length}` : null
   const localizedInfraFeedStatus = (() => {
-    if (infraFeedStatus === 'Layer hidden') return copy.layerHidden
-    if (infraFeedStatus === 'Zoom in to load infrastructure') return copy.zoomInfra
-    if (infraFeedStatus === 'Infra API unavailable') return copy.infraUnavailable
-    if (infraFeedStatus.startsWith('Infra API timed out')) return copy.infraTimeout
-    let match = infraFeedStatus.match(/^([\d,]+) objects · loading (\d+\/\d+)$/)
-    if (match) return `${match[1]} ${copy.objects} · ${copy.loadingWord} ${match[2]}`
-    match = infraFeedStatus.match(/^([\d,]+) objects in view(?: · (\d+\/\d+) feeds)?$/)
-    if (match) return `${match[1]} ${copy.objectsInView}${match[2] ? ` · ${match[2]} ${copy.feeds}` : ''}`
-    return copy.loadingCurrentView
+    switch (infraStatus.state) {
+      case 'hidden': return copy.layerHidden
+      case 'zoom': return copy.zoomInfra
+      case 'error': return copy.infraUnavailable
+      case 'timeout': return copy.infraTimeout
+      case 'loading': return `${copy.loadingInfrastructure} · ${infraProgress}`
+      case 'ready': {
+        const { completed, objects } = infraStatus
+        const partial = completed < INFRA_ENTITIES.length ? ` · ${completed}/${INFRA_ENTITIES.length} ${copy.feeds}` : ''
+        return `${objects.toLocaleString(language)} ${copy.objectsInView}${partial}`
+      }
+    }
   })()
   const localizedRouteStatus = routeStatus === 'Loading route...'
     ? copy.loadingRoute
@@ -1146,19 +1188,7 @@ export function App() {
       <div hidden={screen !== 'routes'}>
       {(locationFailed || mapTicket) && <div role="status" className="map-lookup">{locationFailed ? copy.locationMissing : copy.locating}</div>}
       <div className="map-status-stack">
-        {layers['infra-assets'] && (
-          <aside className="infra-legend" aria-label={copy.infrastructureLegend}>
-            <p>{copy.infraLegend}</p>
-            <div>
-              {INFRA_ENTITIES.map((entity) => (
-                <div key={entity.kind} title={copy.infraKinds[entity.kind]}>
-                  <span className="infra-legend-dot" style={{ backgroundColor: entity.color }} aria-hidden="true" />
-                  <span>{copy.infraKinds[entity.kind]}</span>
-                </div>
-              ))}
-            </div>
-          </aside>
-        )}
+        {layers['infra-assets'] && <InfraLegend language={language} />}
         <div className="camera-readout" title={copy.mapCenter}>
           <span>{camera.latitude.toFixed(4)}° N, {camera.longitude.toFixed(4)}° E</span>
           <span>Z {camera.zoom.toFixed(1)} / {Math.round(camera.pitch)}°</span>
@@ -1382,9 +1412,18 @@ export function App() {
           {copy.mapLoadError} {mapError}
         </div>
       )}
-      <div className="pointer-events-none absolute bottom-5 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 text-[10px] font-normal text-slate-500  sm:flex">
-        <Expand size={12} /> {copy.scrollHelp}
-      </div>
+      {layers['infra-assets'] && infraStatus.state === 'loading' ? (
+        <div className="infra-loading" role="status" aria-atomic="true">
+          <Layers size={15} aria-hidden="true" />
+          {copy.loadingInfrastructure}
+          <span>{infraProgress}</span>
+          <i aria-hidden="true" style={{ transform: `scaleX(${infraStatus.completed / INFRA_ENTITIES.length})` }} />
+        </div>
+      ) : (
+        <div className="pointer-events-none absolute bottom-5 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 text-[10px] font-normal text-slate-500 sm:flex">
+          <Expand size={12} /> {copy.scrollHelp}
+        </div>
+      )}
       </div>
       {screen==='routes' && !loadingDismissed && !(ready && feedSettled) && <div className="preloader" role="status" aria-live="polite">
         <img src={logo} alt={language==='ru'?'Релик':'Reliq'} />

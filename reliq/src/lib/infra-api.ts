@@ -1,3 +1,5 @@
+import type { FeatureCollection, Geometry } from 'geojson'
+
 export type InfraKind =
   | 'track'
   | 'switch'
@@ -35,7 +37,7 @@ export type InfraEntity = {
 
 type InfraFeature = {
   type: 'Feature'
-  geometry: { type: string; coordinates: unknown } | null
+  geometry: Exclude<Geometry, { type: 'GeometryCollection' }> | null
   properties?: Record<string, unknown> | null
 }
 
@@ -210,75 +212,78 @@ async function fetchEntityCollection(definition: InfraEntityDefinition, bbox: st
   if (definition.filter) params.set('cql_filter', definition.filter)
   const request = new AbortController()
   const abort = () => request.abort()
-  const timeout = window.setTimeout(abort, 18_000)
+  const timeout = setTimeout(abort, 18_000)
   signal.addEventListener('abort', abort, { once: true })
   try {
     const response = await fetch(`${INFRA_API_BASE}/${definition.endpoint}.geojson?${params}`, { signal: request.signal })
     if (!response.ok) throw new Error(`${definition.label}: ${response.status}`)
     return await response.json() as InfraFeatureCollection
   } finally {
-    window.clearTimeout(timeout)
+    clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
   }
+}
+
+export type InfraLayer = {
+  kind: InfraKind
+  data: FeatureCollection
+  entities: Map<string, () => InfraEntity>
+}
+
+function prepareLayer(definition: InfraEntityDefinition, collection: InfraFeatureCollection): InfraLayer {
+  const { kind } = definition
+  const features: FeatureCollection['features'] = []
+  const entities = new Map<string, () => InfraEntity>()
+  for (const feature of collection.features) {
+    if (!feature.geometry) continue
+    const properties = feature.properties ?? {}
+    const identifier = asText(properties.tunniste) ?? `${kind}-${features.length}`
+    const key = `${kind}:${identifier}`
+    const title = titleFor(definition, properties, identifier)
+    // Only the clicked object needs the formatted inspector fields.
+    entities.set(key, () => describeEntity(definition, identifier, title, properties))
+    features.push({
+      type: 'Feature', geometry: feature.geometry,
+      properties: { infraKey: key, infraKind: kind, title, identifier },
+    })
+  }
+  return { kind, data: { type: 'FeatureCollection', features }, entities }
 }
 
 export async function loadInfraData(
   bbox: [number, number, number, number],
   signal: AbortSignal,
-  onProgress?: (completed: number, total: number, objects: number) => void,
+  onLayer: (layer: InfraLayer, completed: number) => void,
 ) {
+  signal.throwIfAborted()
+  const area = bbox.join(',')
   let completed = 0
   let objects = 0
-  const results = await Promise.all(INFRA_ENTITIES.map(async (definition) => {
+  let timedOut = false
+  const retry: InfraEntityDefinition[] = []
+  async function load(definition: InfraEntityDefinition, retrying: boolean) {
+    let layer: InfraLayer
     try {
-      const value = await fetchEntityCollection(definition, bbox.join(','), signal)
-      objects += value.features.length
-      return { status: 'fulfilled' as const, value }
-    } catch (reason) {
-      return { status: 'rejected' as const, reason }
-    } finally {
-      completed += 1
-      onProgress?.(completed, INFRA_ENTITIES.length, objects)
-    }
-  }))
-  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-
-  const collections = new Map<InfraKind, InfraFeatureCollection>()
-  // Only the clicked object needs the formatted inspector fields.
-  const entities = new Map<string, () => InfraEntity>()
-  let successfulRequests = 0
-  let total = 0
-
-  results.forEach((result, index) => {
-    const definition = INFRA_ENTITIES[index]
-    if (result.status !== 'fulfilled') {
-      collections.set(definition.kind, { type: 'FeatureCollection', features: [] })
+      const collection = await fetchEntityCollection(definition, area, signal)
+      if (signal.aborted) return
+      layer = prepareLayer(definition, collection)
+    } catch (error) {
+      if (signal.aborted) return
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        if (retrying) timedOut = true
+        else retry.push(definition)
+      }
       return
     }
-    successfulRequests += 1
-    const features: InfraFeature[] = []
-    for (const feature of result.value.features) {
-      if (!feature.geometry) continue
-      const properties = feature.properties ?? {}
-      const identifier = asText(properties.tunniste) ?? `${definition.kind}-${total}`
-      const key = `${definition.kind}:${identifier}`
-      const title = titleFor(definition, properties, identifier)
-      entities.set(key, () => describeEntity(definition, identifier, title, properties))
-      total += 1
-      features.push({
-        type: 'Feature' as const,
-        geometry: feature.geometry,
-        properties: {
-          infraKey: key,
-          infraKind: definition.kind,
-          title,
-          identifier,
-        },
-      })
-    }
-    collections.set(definition.kind, { type: 'FeatureCollection', features })
-  })
-
-  if (!successfulRequests) throw new Error('Infra API unavailable')
-  return { collections, entities, total, successfulRequests }
+    objects += layer.data.features.length
+    onLayer(layer, ++completed)
+  }
+  await Promise.all(INFRA_ENTITIES.map(definition => load(definition, false)))
+  // A slow feed should not leave a partially loaded area cached indefinitely.
+  if (!signal.aborted && completed && retry.length) {
+    await Promise.all(retry.map(definition => load(definition, true)))
+  } else if (retry.length) {
+    timedOut = true
+  }
+  return { completed, objects, timedOut }
 }
