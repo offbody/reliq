@@ -19,19 +19,6 @@ const dotColors = { warning: '#e1ac00', broken: '#e6463c', review: '#4382eb' }
 export const infraIconId = (kind: InfraKind, selected = false, alert?: InfraAlert) =>
   `reliq-infra-icon-${kind}${selected ? '-selected' : ''}${alert ? '-' + alert : ''}`
 
-export function updateInfraIcons(map: MapLibreMap, selected: InfraEntity | null, alerts: Map<InfraKind, Map<string, InfraAlert>>) {
-  for (const {kind} of INFRA_ENTITIES) {
-    const layer = infraLayerId(kind, 'icon')
-    if (!map.getLayer(layer)) continue
-    const states = alerts.get(kind)
-    const keys = new Set(states?.keys())
-    if (selected?.kind === kind) keys.add(selected.key)
-    const variants = Array.from(keys).flatMap(key => [key, infraIconId(kind, key === selected?.key, states?.get(key))])
-    const base = infraIconId(kind)
-    map.setLayoutProperty(layer, 'icon-image', variants.length ? ['match', ['get', 'infraKey'], ...variants, base] : base)
-  }
-}
-
 export function infraIconSvg(kind: InfraKind, color: string, size = 38) {
   const channels = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16))
   const tint = (base: number, amount: number) =>
@@ -116,19 +103,43 @@ export async function registerInfraMapIcons(map: MapLibreMap, active: () => bool
       if (active() && !document.hidden) map.triggerRepaint()
     }, 90)
   }
-  map.once('remove', () => window.clearTimeout(timer))
+  let removed = false
+  map.once('remove', () => {
+    removed = true
+    window.clearTimeout(timer)
+  })
+  const images = new Map<InfraKind, HTMLImageElement>()
   await Promise.all(INFRA_ENTITIES.map(async ({ kind, color }) => {
     const id = infraIconId(kind)
-    if (map.hasImage(id)) return
     const image = await loadIcon(kind, color)
-    if (map.hasImage(id)) return
-    map.addImage(id, image, { pixelRatio: 2 })
-    map.addImage(infraIconId(kind, true), makeSprite(image, color, null, requestFrame), { pixelRatio: 2 })
-    for (const alert of Object.keys(dotColors) as InfraAlert[]) {
-      for (const selected of [false, true]) {
-        const sprite = makeSprite(image, selected ? color : null, dotColors[alert], requestFrame)
-        map.addImage(infraIconId(kind, selected, alert), sprite, { pixelRatio: 2 })
-      }
-    }
+    if (removed) return
+    images.set(kind, image)
+    if (!map.hasImage(id)) map.addImage(id, image, { pixelRatio: 2 })
   }))
+
+  // Keep the atlas small: create each selected/alert variant on its first use.
+  const customized = new Set<InfraKind>()
+  return (selected: InfraEntity | null, alerts: Map<InfraKind, Map<string, InfraAlert>>) => {
+    for (const {kind, color} of INFRA_ENTITIES) {
+      const states = alerts.get(kind)
+      const selectedKey = selected?.kind === kind ? selected.key : undefined
+      if (!states?.size && !selectedKey && !customized.has(kind)) continue
+      const keys = new Set(states?.keys())
+      if (selectedKey) keys.add(selectedKey)
+      const variants: string[] = []
+      for (const key of keys) {
+        const alert = states?.get(key)
+        const id = infraIconId(kind, key === selectedKey, alert)
+        if (!map.hasImage(id)) {
+          const sprite = makeSprite(images.get(kind)!, key === selectedKey ? color : null, alert ? dotColors[alert] : null, requestFrame)
+          map.addImage(id, sprite, { pixelRatio: 2 })
+        }
+        variants.push(key, id)
+      }
+      const base = infraIconId(kind)
+      map.setLayoutProperty(infraLayerId(kind, 'icon'), 'icon-image', variants.length ? ['match', ['get', 'infraKey'], ...variants, base] : base)
+      if (variants.length) customized.add(kind)
+      else customized.delete(kind)
+    }
+  }
 }

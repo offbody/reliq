@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { MapPin, MagnifyingGlass as Search } from '@phosphor-icons/react'
 import { Input } from '@/components/ui/input'
 import { translations, type Language } from '@/lib/i18n'
+import { infraLookup, rankInfra, searchInfra, searchInfraByCode, type InfraLayer, type InfraMatch } from '@/lib/infra-api'
+import { infraIconDataUri } from '@/lib/infra-icons'
 
-export type Place = { id: string; place_name: string; center: [number, number]; bbox?: [number, number, number, number] }
+type Place = { id: string; place_name: string; center: [number, number]; bbox?: [number, number, number, number] }
+export type SearchResult = Place | InfraMatch
+const resultKey = (item: SearchResult) => 'entity' in item ? item.entity.key : item.id
+const resultName = (item: SearchResult) => 'entity' in item ? item.entity.title : item.place_name
 const cache = new Map<string, Place[]>()
 async function findPlaces(query: string, language: Language, signal?: AbortSignal): Promise<Place[]> {
   const key = `${language}:${query.trim().toLowerCase()}`
@@ -15,89 +20,123 @@ async function findPlaces(query: string, language: Language, signal?: AbortSigna
   return data.features
 }
 
-export function PlaceSearch({ onSelect, language }: { onSelect: (place: Place) => void; language: Language }) {
+type Props = {
+  onSelect: (result: SearchResult) => void
+  language: Language
+  infraLayers: InfraLayer[]
+}
+
+export function PlaceSearch({ onSelect, language, infraLayers }: Props) {
   const copy = translations[language]
   const [query, setQuery] = useState('')
   const [places, setPlaces] = useState<Place[]>([])
   const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(-1)
-  const [loading, setLoading] = useState(false)
-  const [message, setMessage] = useState('')
-  const request = useRef<AbortController | null>(null)
-  const revision = useRef(0)
+  const [selectedKey, setSelectedKey] = useState('')
+  const [remote, setRemote] = useState<InfraMatch[]>([])
+  const [status, setStatus] = useState<'pending' | 'done' | 'failed'>('pending')
+  const [submitPending, setSubmitPending] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const term = query.trim()
+  const expanded = open && (term.length >= 2 || submitPending)
+  // The map populates its layer cache progressively. Recheck local matches as
+  // layers arrive without restarting the network debounce.
+  const local = useMemo(() => expanded ? searchInfra(infraLayers, term) : [], [expanded, infraLayers, term])
+  const results: SearchResult[] = [...rankInfra([...remote, ...local], term), ...places]
+  const active = results.findIndex(item => resultKey(item) === selectedKey)
+  const isCode = !!infraLookup(term)
 
   useEffect(() => {
-    if (query.trim().length < 2 || !open) return
+    if (!expanded) return
     const controller = new AbortController()
-    request.current = controller
-    const current = ++revision.current
+    const {signal} = controller
     const timer = window.setTimeout(async () => {
-      setLoading(true)
-      try {
-        const result = await findPlaces(query, language, controller.signal)
-        if (current !== revision.current || controller.signal.aborted) return
-        setPlaces(result)
-        setMessage(result.length ? '' : copy.noPlaces)
-      } catch {
-        if (!controller.signal.aborted) setMessage(copy.searchUnavailable)
-      } finally {
-        if (!controller.signal.aborted && current === revision.current) setLoading(false)
-      }
-    }, 400)
+      const timeout = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+      const tasks = await Promise.allSettled([
+        findPlaces(term, language, timeout).then(data => { if (!signal.aborted) setPlaces(data) }),
+        searchInfraByCode(term, timeout).then(data => { if (!signal.aborted) setRemote(data) }),
+      ])
+      if (!signal.aborted) setStatus(tasks.some(t => t.status === 'rejected') ? 'failed' : 'done')
+    }, 350)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [query, open, language, copy.noPlaces, copy.searchUnavailable])
+  }, [query, expanded, language])
 
-  const choose = (place: Place) => {
-    request.current?.abort()
-    ++revision.current
-    setQuery(place.place_name)
+  const reset = () => {
+    setPlaces([])
+    setRemote([])
+    setStatus('pending')
+    setSelectedKey('')
+    setSubmitPending(false)
+  }
+  const close = () => {
     setOpen(false)
-    setLoading(false)
+    reset()
+  }
+  const choose = (place: SearchResult) => {
+    setQuery(resultName(place))
+    close()
+    input.current?.blur()
     onSelect(place)
   }
-  const submit = async (event: FormEvent) => {
+  useEffect(() => {
+    if (active >= 0) document.getElementById(`place-${active}`)?.scrollIntoView({block:'nearest'})
+  }, [active])
+  const first = results[0]
+  const waitingForCode = isCode && status === 'pending' &&
+    (!first || !('entity' in first) || first.entity.title.toLowerCase().replace(/[\s-]/g, '') !== term.toLowerCase().replace(/[\s-]/g, ''))
+  useEffect(() => {
+    if (!submitPending) return
+    if (first && !waitingForCode) choose(first)
+    else if (status !== 'pending') setSubmitPending(false)
+  })
+  const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!query.trim()) return
-    if (places.length) { choose(places[active >= 0 ? active : 0]); return }
-    request.current?.abort()
-    const controller = new AbortController()
-    request.current = controller
-    const current = ++revision.current
-    setLoading(true)
-    try {
-      const result = await findPlaces(query, language, controller.signal)
-      if (current !== revision.current || controller.signal.aborted) return
-      if (result[0]) choose(result[0])
-      else { setMessage(copy.noPlaces); setOpen(true) }
-    } catch {
-      if (!controller.signal.aborted) { setMessage(copy.searchUnavailable); setOpen(true) }
-    } finally {
-      if (current === revision.current) setLoading(false)
-    }
+    if (!term) return
+    if (active >= 0) return choose(results[active])
+    if (first && !waitingForCode) return choose(first)
+    setOpen(true)
+    setSubmitPending(true)
   }
   return (
-    <form onSubmit={submit} className="place-search relative w-full min-w-0" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
+    <form onSubmit={submit} className="place-search relative w-full min-w-0" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) close() }}>
       <Search className="pointer-events-none absolute left-3.5 top-[14px] z-10 text-neutral-500" size={17} aria-hidden="true" />
-      <Input role="combobox" aria-label={copy.searchLocation} aria-autocomplete="list" aria-expanded={open && query.trim().length >= 2} aria-controls="place-suggestions" aria-activedescendant={active >= 0 ? `place-${active}` : undefined}
-        value={query} onFocus={() => setOpen(true)} onChange={(event) => { request.current?.abort(); ++revision.current; setQuery(event.target.value); setPlaces([]); setActive(-1); setMessage(''); setLoading(false); setOpen(true) }}
+      <Input ref={input} role="combobox" aria-label={copy.searchLocation} aria-autocomplete="list" aria-expanded={expanded} aria-controls="place-suggestions" aria-activedescendant={active >= 0 ? `place-${active}` : undefined}
+        value={query} onFocus={() => setOpen(true)} onChange={(event) => { reset(); setQuery(event.target.value); setOpen(true) }}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') { setOpen(false); request.current?.abort(); setLoading(false) }
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive((index) => places.length ? (index + (event.key === 'ArrowDown' ? 1 : -1) + places.length) % places.length : -1) }
+          if (event.key === 'Escape') close()
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            setOpen(true)
+            if (!results.length) return
+            const next = event.key === 'ArrowDown' ? active + 1 : active < 0 ? -1 : active - 1
+            setSelectedKey(resultKey(results[(next + results.length) % results.length]))
+          }
         }}
         className="h-11 w-full rounded-xl border border-input bg-background/95 py-2 pl-11 pr-14 text-xs md:text-xs text-neutral-800  outline-none backdrop-blur-md placeholder:text-neutral-400 focus:border-neutral-400 focus:ring-2 focus:ring-neutral-900/10"
         placeholder={copy.searchPlaceholder} autoComplete="off" />
-      <span className="pointer-events-none absolute right-3 top-[14px] text-[10px] text-neutral-400">{loading ? '…' : '↵'}</span>
-      {open && query.trim().length >= 2 && <div className="absolute left-0 top-[52px] w-full overflow-hidden rounded-xl border border-neutral-200 bg-white ">
-        <ul id="place-suggestions" role="listbox" aria-label={copy.suggestedPlaces} className="max-h-80 overflow-y-auto p-1">
-          {places.map((place, index) => <li key={place.id} id={`place-${index}`} role="option" aria-selected={index === active}>
-            <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(place)} className={`flex w-full items-start gap-3 rounded-lg p-3 text-left text-xs leading-5 ${index === active ? 'bg-neutral-100' : 'hover:bg-neutral-50'}`}>
-              <MapPin size={15} className="mt-0.5 shrink-0 text-neutral-500" /><span>{place.place_name}</span>
+      {expanded && <div className="absolute left-0 top-12 w-full overflow-hidden rounded-lg border border-neutral-200 bg-white">
+        <ul id="place-suggestions" role="listbox" aria-label={copy.suggestedPlaces} className="max-h-[min(20rem,50dvh)] overflow-y-auto p-1">
+          {results.map((place, index) => <li key={resultKey(place)} id={`place-${index}`} role="option" aria-selected={index === active}>
+            <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(place)} className={`flex w-full items-center gap-2 rounded-md p-2 text-left text-xs leading-5 ${index === active ? 'bg-neutral-100' : 'hover:bg-neutral-50'}`}>
+              {'entity' in place ? <InfraSuggestion item={place} language={language} /> :
+                <><MapPin size={16} className="mx-1 shrink-0 text-neutral-500" /><span>{place.place_name}</span></>}
             </button>
           </li>)}
         </ul>
-        {!places.length && <p role="status" className="px-4 pb-3 pt-2 text-xs text-neutral-500">{loading || !message ? copy.searching : message}</p>}
+        {!results.length && <p role="status" className="px-4 pb-3 pt-2 text-xs text-neutral-500">{status === 'pending' ? copy.searching : status === 'failed' ? copy.searchUnavailable : copy.noPlaces}</p>}
         <p className="border-t border-neutral-100 px-4 py-2 text-[9px] text-neutral-400">{copy.searchHelp}</p>
       </div>}
     </form>
   )
+}
+
+function InfraSuggestion({ item: {entity}, language }: { item: InfraMatch; language: Language }) {
+  const kind = translations[language].infraKindSingle[entity.kind]
+  const detail = entity.details.find(d => d.label === 'Description' || d.label === 'Railway km')?.value
+  const description = `${kind} · ${detail || entity.identifier}`
+  return <>
+    <img className="shrink-0" width={24} height={24} alt="" src={infraIconDataUri(entity.kind, entity.color)} />
+    <span className="min-w-0 truncate" title={`${entity.title} · ${description}`}>
+      {entity.title}<span className="text-neutral-500"> · {description}</span>
+    </span>
+  </>
 }

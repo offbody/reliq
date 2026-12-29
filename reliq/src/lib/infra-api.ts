@@ -188,6 +188,10 @@ function geometryAnchor(coordinates: unknown): [number, number] | undefined {
   if (typeof coordinates[0] === 'number' && typeof coordinates[1] === 'number') {
     return [coordinates[0], coordinates[1]]
   }
+  if (coordinates.length === 2 && Array.isArray(coordinates[0]) && Array.isArray(coordinates[1])
+    && typeof coordinates[0][0] === 'number' && typeof coordinates[1][0] === 'number') {
+    return [(coordinates[0][0] + coordinates[1][0]) / 2, (coordinates[0][1] + coordinates[1][1]) / 2]
+  }
   return geometryAnchor(coordinates[Math.floor(coordinates.length / 2)])
 }
 
@@ -248,6 +252,92 @@ function prepareLayer(definition: InfraEntityDefinition, collection: InfraFeatur
     })
   }
   return { kind, data: { type: 'FeatureCollection', features }, entities }
+}
+
+export type InfraMatch = { entity: InfraEntity; coordinates: [number, number] }
+const compact = (value: string) => value.toLowerCase().replace(/[\s-]+/g, '')
+type IndexEntry = { title: string; identifier: string; index: number }
+function relevance(title: string, identifier: string, term: string) {
+  if (title === term || identifier === term) return 0
+  if (title.startsWith(term)) return 1
+  if (title.endsWith(term)) return 2
+  if (title.includes(term) || identifier.includes(term)) return 3
+  return -1
+}
+// Build only when search is used. Old viewport data can be collected with its index.
+const indexByLayer = new WeakMap<InfraLayer, IndexEntry[]>()
+
+export function searchInfra(layers: Iterable<InfraLayer>, query: string): InfraMatch[] {
+  const term = compact(query)
+  if (term.length < 2) return []
+  // Rank before formatting inspector fields, including for broad queries
+  // such as an identifier prefix shared by thousands of assets.
+  const buckets: InfraMatch[][] = [[], [], [], []]
+  const seen = new Set<string>()
+  for (const layer of layers) {
+    let entries = indexByLayer.get(layer)
+    if (!entries) {
+      entries = layer.data.features.map(({ properties }, index) => ({
+        title: compact(properties!.title), identifier: properties!.identifier, index,
+      }))
+      indexByLayer.set(layer, entries)
+    }
+    for (const {title, identifier, index} of entries) {
+      const score = relevance(title, identifier, term)
+      if (score < 0 || buckets[score].length >= 5) continue
+      const {geometry, properties} = layer.data.features[index]
+      const key = properties!.infraKey
+      if (seen.has(key) || geometry.type === 'GeometryCollection') continue
+      const coordinates = geometryAnchor(geometry.coordinates)
+      const entity = layer.entities.get(key)
+      if (coordinates && entity) {
+        seen.add(key)
+        buckets[score].push({entity: entity(), coordinates})
+        if (buckets[0].length === 5) return buckets[0]
+      }
+    }
+  }
+  return buckets.flat().slice(0, 5)
+}
+
+export function rankInfra(matches: InfraMatch[], query: string) {
+  const term = compact(query)
+  const score = ({entity}: InfraMatch) => relevance(compact(entity.title), entity.identifier, term)
+  const unique = new Map(matches.map(item => [item.entity.key, item]))
+  return [...unique.values()].sort((a, b) => score(a) - score(b)).slice(0, 5)
+}
+
+// Keep global lookups narrow. Infra API does not allow pagination with CQL.
+export function infraLookup(query: string) {
+  const value = query.trim().replace(/\s+/g, ' ')
+  if (!/^[\p{L}\d -]{3,48}$/u.test(value)) return
+  const track = /^([a-zåäö]{2,5})[ -]?(\d+[a-z]?)$/i.exec(value)
+  if (/^er\d{2,}$/i.test(compact(value))) return {kind: 'track-circuit', field: 'turvalaiteNimi', prefix: compact(value)}
+  if (/^er\d$/i.test(compact(value))) return
+  if (track) return {kind: 'track', field: 'tunnus', prefix: track[1] + ' ' + track[2]}
+  if (/^laituri [a-zåäö]{2}/i.test(value)) return {kind: 'platform', field: 'tunnus', prefix: value}
+  if (/\d/.test(value) && /[a-z]/i.test(value)) return {kind: 'element', field: 'nimi', prefix: value}
+}
+
+export async function searchInfraByCode(query: string, signal: AbortSignal): Promise<InfraMatch[]> {
+  const lookup = infraLookup(query)
+  if (!lookup) return []
+  const definitions = INFRA_ENTITIES.filter(d => lookup.kind === 'element' ? d.endpoint === 'elementit' : d.kind === lookup.kind)
+  const params = new URLSearchParams({
+    srsName: 'crs:84', duration: 'PT0S',
+    propertyName: lookup.kind === 'element' ? 'tunniste,nimi,tyyppi,kaytossa,ratakmsijainnit,raiteet,geometria' : definitions[0].properties,
+    cql_filter: `${lookup.field} ILIKE '${lookup.prefix}%'`,
+  })
+  const types = definitions.map(d => d.typeName).filter(Boolean)
+  if (types.length) params.set('typeNames', types.join(','))
+  const response = await fetch(`${INFRA_API_BASE}/${definitions[0].endpoint}.geojson?${params}`, {signal})
+  if (!response.ok) throw new Error('Infrastructure search unavailable')
+  const {features}: InfraFeatureCollection = await response.json()
+  const layers = definitions.map(definition => prepareLayer(definition, {
+    type: 'FeatureCollection',
+    features: definitions.length === 1 ? features : features.filter(f => f.properties?.tyyppi === definition.typeName),
+  }))
+  return searchInfra(layers, query)
 }
 
 export async function loadInfraData(

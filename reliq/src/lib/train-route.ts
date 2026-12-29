@@ -2,7 +2,8 @@ import type { FeatureCollection, LineString } from 'geojson'
 
 const INFRA = 'https://rata.digitraffic.fi/infra-api/0.8'
 type InfraStation = { tunniste: string; uicKoodi: number }
-type Station = { stationShortCode: string; stationUICCode: number }
+type Station = { stationShortCode: string; stationUICCode: number; stationName: string }
+let stationList: Promise<Station[]> | undefined
 let stationIds: Map<string, string> | undefined
 const routes = new Map<string, FeatureCollection<LineString>>()
 
@@ -10,6 +11,17 @@ async function request<T>(url: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal })
   if (!response.ok) throw new Error(`Route service returned ${response.status}`)
   return response.json() as Promise<T>
+}
+
+// Both the inspector and route lookup need this directory. Cancelling one
+// route must not abort the shared request or cache a failed response.
+export function loadStations() {
+  stationList ??= request<Station[]>('https://rata.digitraffic.fi/api/v1/metadata/stations', AbortSignal.timeout(15000))
+    .catch(error => {
+      stationList = undefined
+      throw error
+    })
+  return stationList
 }
 
 async function requestRoute(ids: string[], time: string, signal: AbortSignal): Promise<FeatureCollection<LineString>> {
@@ -55,8 +67,9 @@ export async function loadTrainRoute(codes: string[], signal: AbortSignal): Prom
   if (!stationIds) {
     const [infra, stations] = await Promise.all([
       request<Record<string, InfraStation[]>>(`${INFRA}/aikataulupaikat.json?propertyName=tunniste,uicKoodi&duration=PT0S`, signal),
-      request<Station[]>('https://rata.digitraffic.fi/api/v1/metadata/stations', signal),
+      loadStations(),
     ])
+    signal.throwIfAborted()
     const byUic = new Map(Object.values(infra).flat().map((station) => [station.uicKoodi, station.tunniste]))
     stationIds = new Map(stations.flatMap((station) => {
       const id = byUic.get(station.stationUICCode)

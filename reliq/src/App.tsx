@@ -9,18 +9,18 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { PlaceSearch, type Place } from './components/PlaceSearch'
+import { PlaceSearch, type SearchResult } from './components/PlaceSearch'
 import { InfraInspector } from './components/InfraInspector'
 import { MapAnchor } from './components/MapAnchor'
 import { Board, RequestAction, RequestForm, RequestHistory, RequestNotice } from './components/Requests'
 import { readTickets, currentCondition, infraAlerts, moveTicket, sameAsset, storageKey, type Asset, type Ticket, type TrainLocation, type RailTarget, type Coordinates } from './lib/requests'
 import { DIGITRAFFIC_API, locateTicket, validPosition } from './lib/request-location'
-import { loadTrainRoute } from './lib/train-route'
+import { loadStations, loadTrainRoute } from './lib/train-route'
 import { readSceneSettings, SETTINGS_KEY } from './lib/scene-settings'
 import { courseBetween, LocomotiveMarker } from './lib/locomotive'
 import { INFRA_ENTITIES, INFRA_HIT_LAYER_IDS, INFRA_LAYER_IDS, infraLayerId, infraSourceId,
   isInfraAreaKind, loadInfraData, type InfraEntity, type InfraKind, type InfraLayer } from './lib/infra-api'
-import { infraIconDataUri, infraIconId, registerInfraMapIcons, updateInfraIcons } from './lib/infra-icons'
+import { infraIconDataUri, infraIconId, registerInfraMapIcons } from './lib/infra-icons'
 import { translations, type Language } from './lib/i18n'
 
 const INITIAL_CAMERA = { center: [24.9414, 60.1719] as [number, number], zoom: 12.7, pitch: 58, bearing: -17 }
@@ -89,7 +89,6 @@ type TrainDetails = {
   trainType?: string
 }
 
-type Station = { stationName: string; stationShortCode: string }
 
 type SelectedTrain = TrainLocation & {
   details?: TrainDetails
@@ -150,6 +149,34 @@ function formatTime(value?: string) {
 
 const RequestBoard = memo(Board)
 
+// Only this readout needs React updates while the camera follows a train.
+const CameraReadout = memo(function CameraReadout({ map, title }: { map: maplibregl.Map | null; title: string }) {
+  const [camera, setCamera] = useState({ zoom: INITIAL_CAMERA.zoom, pitch: INITIAL_CAMERA.pitch, longitude: INITIAL_CAMERA.center[0], latitude: INITIAL_CAMERA.center[1] })
+  useEffect(() => {
+    if (!map) return
+    let timer: number | undefined
+    const update = () => {
+      timer = undefined
+      const zoom = map.getZoom(), pitch = map.getPitch()
+      const { lng: longitude, lat: latitude } = map.getCenter()
+      setCamera(prev => prev.zoom.toFixed(1) === zoom.toFixed(1) && Math.round(prev.pitch) === Math.round(pitch)
+        && prev.longitude.toFixed(4) === longitude.toFixed(4) && prev.latitude.toFixed(4) === latitude.toFixed(4)
+        ? prev : { zoom, pitch, longitude, latitude })
+    }
+    const schedule = () => { timer ??= window.setTimeout(update, 200) }
+    update()
+    map.on('move', schedule)
+    return () => {
+      map.off('move', schedule)
+      window.clearTimeout(timer)
+    }
+  }, [map])
+  return <div className="camera-readout" title={title}>
+    <span>{camera.latitude.toFixed(4)}° N, {camera.longitude.toFixed(4)}° E</span>
+    <span>Z {camera.zoom.toFixed(1)} / {Math.round(camera.pitch)}°</span>
+  </div>
+})
+
 const InfraLegend = memo(function InfraLegend({ language }: { language: Language }) {
   const copy = translations[language]
   return (
@@ -193,7 +220,6 @@ export function App() {
   const [mapError, setMapError] = useState<string | null>(null)
   const [terrainEnabled, setTerrainEnabled] = useState(initialSettings.terrainEnabled)
   const [savedLayers, setLayers] = useState(initialSettings.layers)
-  const [camera, setCamera] = useState({ zoom: INITIAL_CAMERA.zoom, pitch: INITIAL_CAMERA.pitch, longitude: INITIAL_CAMERA.center[0], latitude: INITIAL_CAMERA.center[1] })
   const [selectedRail, setSelectedRail] = useState<SelectedRail | null>(null)
   const [selectedInfra, setSelectedInfra] = useState<InfraEntity | null>(null)
   const [selectedInfraCoordinates, setSelectedInfraCoordinates] = useState<[number, number] | null>(null)
@@ -213,8 +239,17 @@ export function App() {
   const [trainFeedStatus, setTrainFeedStatus] = useState('Loading telemetry')
   const [infraStatus, setInfraStatus] = useState<InfraStatus>({ state: 'hidden' })
   const infraLayersRef = useRef(new Map<InfraKind, InfraLayer>())
+  const searchLayers = useMemo(() => Array.from(infraLayersRef.current.values()), [infraStatus])
+  const updateInfraIcons = useRef<Awaited<ReturnType<typeof registerInfraMapIcons>>>()
   const clearRailRef = useRef<() => void>(() => undefined)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [mobileLayout] = useState(() => window.matchMedia('(max-width: 700px)'))
+  const [isMobile, setIsMobile] = useState(mobileLayout.matches)
+  useEffect(() => {
+    const updateLayout = () => setIsMobile(mobileLayout.matches)
+    mobileLayout.addEventListener('change', updateLayout)
+    return () => mobileLayout.removeEventListener('change', updateLayout)
+  }, [mobileLayout])
   const panel = useRef<HTMLElement>(null)
   const layersButton = useRef<HTMLButtonElement>(null)
   const [autoRotate, setAutoRotate] = useState(initialSettings.autoRotate)
@@ -280,10 +315,18 @@ export function App() {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const timeout = window.setTimeout(() => setLoadingSlow(true), 15000)
-    const ticker = window.setInterval(() => setNow(Date.now()), 15000)
-    return () => { clearTimeout(timeout); clearInterval(ticker) }
+    return () => clearTimeout(timeout)
   }, [])
-  useEffect(() => { cameraMode.current = { autoRotate, followTrain, active: screen === 'routes' && !requestAsset } }, [autoRotate, followTrain, screen,requestAsset])
+  useEffect(() => {
+    if (!selectedTrain || screen !== 'routes') return
+    setNow(Date.now())
+    const ticker = window.setInterval(() => setNow(Date.now()), 15000)
+    return () => clearInterval(ticker)
+  }, [selectedTrain?.trainNumber, selectedTrain?.departureDate, screen])
+  useEffect(() => {
+    cameraMode.current = { autoRotate, followTrain, active: screen === 'routes' && !requestAsset }
+    syncAnimation.current()
+  }, [autoRotate, followTrain, screen,requestAsset])
   useEffect(() => {
     boardVisible.current = screen === 'tasks'
     syncAnimation.current()
@@ -295,8 +338,9 @@ export function App() {
   }, [language])
   useEffect(() => {
     selectedKey.current = selectedTrain ? `${selectedTrain.departureDate}/${selectedTrain.trainNumber}` : null
+    syncAnimation.current()
     if (ready && mapRef.current?.getLayer(TRAIN_SELECTION_ID)) {
-      mapRef.current.setFilter(TRAIN_SELECTION_ID, ['all', ['==', ['get', 'trainNumber'], selectedTrain?.trainNumber ?? -1], ['==', ['get', 'departureDate'], selectedTrain?.departureDate ?? '']])
+      mapRef.current.setFilter(TRAIN_SELECTION_ID, ['==', ['get', 'trainKey'], selectedKey.current ?? ''])
     }
   }, [selectedTrain?.trainNumber, selectedTrain?.departureDate, ready])
 
@@ -338,9 +382,14 @@ export function App() {
     let pulseActive = false
     let disposed = false
     let trainRefreshTimer: number | null = null
+    let feedRequest: AbortController | undefined
+    let detailsRequest: AbortController | undefined
     let trainFrame = 0
     let lastTrainFrame = 0
     let lastCameraFrame = 0
+    let lastPulseFrame = 0
+    let trainsDirty = true
+    let animatingTrains = false
     const pauseCamera = () => {
       interaction.current.held = true
       interaction.current.resumeAt = Infinity
@@ -349,6 +398,7 @@ export function App() {
     const resumeCamera = () => {
       interaction.current.held = false
       interaction.current.resumeAt = performance.now() + 800
+      syncAnimation.current()
     }
     const wheelCamera = () => { interaction.current.resumeAt = performance.now() + 1000 }
     map.getCanvas().addEventListener('pointerdown', pauseCamera)
@@ -371,6 +421,13 @@ export function App() {
     let published = new Map<string, [number, number]>()
     const updateTrains = (now: number) => {
       const mode = trainDisplay.current
+      trainsDirty = false
+      animatingTrains = false
+      if (mode === 'hidden') {
+        for (const marker of models.values()) marker.remove()
+        models.clear()
+        return
+      }
       const visible = new Map<string, [number, number]>()
       const bounds = map.getBounds()
       const padX = Math.max(.001, (bounds.getEast() - bounds.getWest()) * .25)
@@ -378,14 +435,26 @@ export function App() {
       const west = bounds.getWest() - padX, east = bounds.getEast() + padX
       const south = bounds.getSouth() - padY, north = bounds.getNorth() + padY
       const bearing = map.getBearing(), pitch = map.getPitch(), zoom = map.getZoom()
+      // Avoid retiling the whole source for movement smaller than a fraction
+      // of a pixel. Compare against the last published location, not the last tick.
+      const threshold = 0.25 * 360 / (512 * 2 ** zoom)
+      const latThreshold = threshold * Math.cos(map.getCenter().lat * Math.PI / 180)
       let changed = false
       for (const [key, motion] of motions) {
+        const { from, to } = motion
+        if (Math.max(from[1], to[1]) < south || Math.min(from[1], to[1]) > north) continue
+        if (west > -180 && east < 180 && east >= west &&
+          (Math.max(from[0], to[0]) < west || Math.min(from[0], to[0]) > east)) continue
+        const moving = from !== to && now < motion.start + motion.duration
+        if (moving) animatingTrains = true
         const position = positionAt(motion, now)
         if (mode === 'dot') {
           if (position[1] < south || position[1] > north) continue
           if (west > -180 && east < 180 && east >= west && (position[0] < west || position[0] > east)) continue
           const previous = published.get(key)
-          if (!previous || previous[0] !== position[0] || previous[1] !== position[1]) changed = true
+          if (!previous || (moving
+            ? Math.abs(previous[0] - position[0]) >= threshold || Math.abs(previous[1] - position[1]) >= latThreshold
+            : previous[0] !== position[0] || previous[1] !== position[1])) changed = true
           visible.set(key, position)
         } else if (mode === 'locomotive' && bounds.contains(position)) {
           visible.set(key, position)
@@ -407,41 +476,51 @@ export function App() {
       if (mode !== 'dot' || (!changed && published.size === visible.size)) return
       published = visible
       const source = map.getSource(TRAIN_SOURCE_ID) as maplibregl.GeoJSONSource
-      source.setData({ type: 'FeatureCollection', features: Array.from(visible, ([key, coordinates]) => {
-        const { departureDate, trainNumber, speed, timestamp, isGpsLocation } = motions.get(key)!.train
-        return { type: 'Feature', geometry: { type: 'Point', coordinates },
-          properties: { departureDate, trainNumber, speed, timestamp, isGpsLocation } }
-      }) })
+      // Only the key and position cross the worker boundary. The latest
+      // telemetry stays in motions, including when a train is stationary.
+      source.setData({ type: 'FeatureCollection', features: Array.from(visible, ([key, coordinates]) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates }, properties: { trainKey: key },
+      })) })
     }
     const drawTrains = (now: number) => {
-      trainFrame = 0
-      if (disposed || boardVisible.current || document.hidden) return
-      if (pulseActive) {
+      // jumpTo fires move synchronously. Keep this frame marked as pending
+      // until it finishes so the listener cannot start a second loop.
+      if (disposed || boardVisible.current || document.hidden) {
+        trainFrame = 0
+        return
+      }
+      if (pulseActive && now - lastPulseFrame >= 50) {
+        lastPulseFrame = now
         map.setPaintProperty(SELECTED_PULSE_LAYER_ID, 'line-gradient', selectionPulseGradient((now % 1800) / 1800) as never)
       }
       const elapsed = Math.min(64, now - lastCameraFrame)
       lastCameraFrame = now
       const ramp = Math.min(1, Math.max(0, (now - interaction.current.resumeAt) / 1200))
-      if (cameraMode.current.active && !interaction.current.held && ramp > 0 && !map.isMoving()) {
-        const follow = cameraMode.current.followTrain && selectedKey.current ? motions.get(selectedKey.current) : undefined
+      const camera = cameraMode.current
+      const follow = camera.followTrain && selectedKey.current ? motions.get(selectedKey.current) : undefined
+      let movingCamera = camera.active && !interaction.current.held && !!(camera.autoRotate || follow)
+      if (movingCamera && ramp > 0 && !map.isMoving()) {
         const target = follow ? positionAt(follow, now) : null
         const center = map.getCenter()
         const fraction = 1 - Math.exp(-elapsed / 450 * ramp)
         const tracking = target && (Math.abs(target[0] - center.lng) > 1e-10 || Math.abs(target[1] - center.lat) > 1e-10)
-        if (tracking || cameraMode.current.autoRotate) map.jumpTo({
+        movingCamera = camera.autoRotate || !!tracking
+        if (movingCamera) map.jumpTo({
           ...(target ? { center: [center.lng + (target[0] - center.lng) * fraction, center.lat + (target[1] - center.lat) * fraction] as [number, number] } : {}),
-          bearing: map.getBearing() + (cameraMode.current.autoRotate ? elapsed * 0.001 * ramp : 0),
+          bearing: map.getBearing() + (camera.autoRotate ? elapsed * 0.001 * ramp : 0),
         })
       }
       // Scale-aware refresh: subpixel movement needs fewer updates at country zoom.
       const interval = map.getZoom() < 8 ? 100 : map.getZoom() < 12 ? 50 : 33
-      if (now - lastTrainFrame >= interval && (trainDisplay.current !== 'hidden' || models.size)) {
+      if (now - lastTrainFrame >= interval && (trainsDirty || animatingTrains)) {
         lastTrainFrame = now
         updateTrains(now)
       }
-      trainFrame = requestAnimationFrame(drawTrains)
+      trainFrame = movingCamera || pulseActive || trainsDirty || animatingTrains ? requestAnimationFrame(drawTrains) : 0
     }
+    // Let the loop sleep between fixes when no marker or camera is moving.
     const syncFrames = () => {
+      trainsDirty = true
       if (boardVisible.current || document.hidden) {
         cancelAnimationFrame(trainFrame)
         trainFrame = 0
@@ -453,6 +532,7 @@ export function App() {
     }
 
     clearRailRef.current = () => {
+      detailsRequest?.abort()
       if (pulseActive) {
         pulseActive = false
         const source = map.getSource(SELECTED_SOURCE_ID) as maplibregl.GeoJSONSource | undefined
@@ -471,22 +551,15 @@ export function App() {
       const source = map.getSource(SELECTED_SOURCE_ID) as maplibregl.GeoJSONSource
       source.setData({ type: 'Feature', geometry: rail.geometry, properties: {} })
       pulseActive = true
-    }
-
-    let lastCameraReadout = 0
-    const updateCamera = () => {
-      if (performance.now() - lastCameraReadout < 200) return
-      lastCameraReadout = performance.now()
-      const zoom = map.getZoom(), pitch = map.getPitch()
-      const { lng: longitude, lat: latitude } = map.getCenter()
-      setCamera(prev => prev.zoom.toFixed(1) === zoom.toFixed(1) && Math.round(prev.pitch) === Math.round(pitch)
-        && prev.longitude.toFixed(4) === longitude.toFixed(4) && prev.latitude.toFixed(4) === latitude.toFixed(4)
-        ? prev : { zoom, pitch, longitude, latitude })
+      syncFrames()
     }
 
     const refreshTrainLocations = async () => {
+      if (disposed || feedRequest) return
+      feedRequest = new AbortController()
+      const timeout = window.setTimeout(() => feedRequest?.abort(), 15000)
       try {
-        const response = await fetch(`${DIGITRAFFIC_API}/train-locations/latest`)
+        const response = await fetch(`${DIGITRAFFIC_API}/train-locations/latest`, {signal: feedRequest.signal})
         if (!response.ok) throw new Error(`Digitraffic responded ${response.status}`)
         const locations = (await response.json()) as TrainLocation[]
         if (disposed) return
@@ -499,16 +572,18 @@ export function App() {
           if (previous?.train.timestamp === train.timestamp) return
           const from = previous ? positionAt(previous, now) : train.location.coordinates
           const to = train.location.coordinates
-          const meters = new maplibregl.LngLat(...from).distanceTo(new maplibregl.LngLat(...to))
+          const meters = from[0] === to[0] && from[1] === to[1] ? 0
+            : new maplibregl.LngLat(...from).distanceTo(new maplibregl.LngLat(...to))
           const speed = Math.max(train.speed, previous?.train.speed ?? 0) / 3.6
           // Interpolate only between measured positions. Do not predict beyond the GPS fix.
           const duration = previous ? Math.min(15_000, Math.max(8_000, speed > 0 ? meters / speed * 1000 : 15_000)) : 1
           const lastFix = previous?.train.location.coordinates
-          const heading = lastFix && new maplibregl.LngLat(...lastFix).distanceTo(new maplibregl.LngLat(...to)) > 3
+          const heading = lastFix && (lastFix === from ? meters : new maplibregl.LngLat(...lastFix).distanceTo(new maplibregl.LngLat(...to))) > 3
             ? courseBetween(lastFix, to) : previous?.heading ?? 0
-          motions.set(key, { train, from, to, start: now, duration, heading })
+          motions.set(key, { train, from: meters === 0 ? to : from, to, start: now, duration, heading })
         })
         for (const key of motions.keys()) if (!keys.has(key)) motions.delete(key)
+        syncAnimation.current()
         setSelectedTrain((current) => {
           if (!current) return current
           const train = motions.get(`${current.departureDate}/${current.trainNumber}`)?.train
@@ -517,20 +592,32 @@ export function App() {
         setTrainFeedStatus(`Updated ${formatTime(locations[0]?.timestamp)}`)
       } catch {
         if (!disposed) setTrainFeedStatus('Digitraffic unavailable')
-      } finally { if (!disposed) setFeedSettled(true) }
+      } finally {
+        window.clearTimeout(timeout)
+        feedRequest = undefined
+        if (!disposed) setFeedSettled(true)
+      }
     }
+    // Load GPS fixes alongside the basemap, after the StrictMode test mount.
+    queueMicrotask(() => {
+      if (disposed) return
+      void refreshTrainLocations()
+      trainRefreshTimer = window.setInterval(() => void refreshTrainLocations(), 15_000)
+    })
 
     const loadTrainDetails = async (location: TrainLocation) => {
+      const controller = new AbortController()
+      detailsRequest = controller
       try {
-        const response = await fetch(`${DIGITRAFFIC_API}/trains/${location.departureDate}/${location.trainNumber}`)
+        const response = await fetch(`${DIGITRAFFIC_API}/trains/${location.departureDate}/${location.trainNumber}`, {signal: controller.signal})
         if (!response.ok) throw new Error(`Digitraffic responded ${response.status}`)
         const [details] = (await response.json()) as TrainDetails[]
-        if (disposed) return
+        if (disposed || controller.signal.aborted) return
         setSelectedTrain((current) => current?.trainNumber === location.trainNumber && current.departureDate === location.departureDate
           ? { ...current, details, loadingDetails: false }
           : current)
       } catch {
-        if (!disposed) setSelectedTrain((current) => current?.trainNumber === location.trainNumber && current.departureDate === location.departureDate
+        if (!disposed && !controller.signal.aborted) setSelectedTrain((current) => current?.trainNumber === location.trainNumber && current.departureDate === location.departureDate
           ? { ...current, loadingDetails: false, detailsError: true }
           : current)
       }
@@ -581,8 +668,11 @@ export function App() {
       map.addLayer({ id: TRAIN_ROUTE_HIT, type: 'line', source: TRAIN_ROUTE_SOURCE,
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': '#000000', 'line-width': 18, 'line-opacity': 0.01 } })
-      await registerInfraMapIcons(map, () => !disposed && !boardVisible.current)
+      const updateIcons = await registerInfraMapIcons(map, () => !disposed && !boardVisible.current)
       if (disposed) return
+      updateInfraIcons.current = updateIcons
+      // Keep terrain-draped geometry contiguous. Each intervening symbol or
+      // circle would force another render-to-texture pass on every 3D frame.
       for (const definition of INFRA_ENTITIES) {
         const source = infraSourceId(definition.kind)
         const cached = infraLayersRef.current.get(definition.kind)
@@ -600,6 +690,9 @@ export function App() {
             'line-opacity': definition.kind === 'track' ? 0.72 : 0.9,
           },
         }, TRAIN_ROUTE_LINE)
+      }
+      for (const definition of INFRA_ENTITIES) {
+        const source = infraSourceId(definition.kind)
         map.addLayer({
           id: infraLayerId(definition.kind, 'point'), type: 'circle', source,
           paint: {
@@ -608,7 +701,7 @@ export function App() {
             'circle-stroke-color': '#ffffff',
             'circle-stroke-width': 1.5,
           },
-        }, TRAIN_ROUTE_LINE)
+        })
         map.addLayer({
           id: infraLayerId(definition.kind, 'icon'), type: 'symbol', source,
           minzoom: 11,
@@ -623,7 +716,7 @@ export function App() {
             'symbol-placement': ['track', 'track-circuit'].includes(definition.kind) ? 'line' : 'point',
             'symbol-spacing': definition.kind === 'track' ? 220 : 150,
           },
-        }, TRAIN_ROUTE_LINE)
+        })
         map.addLayer({
           id: infraLayerId(definition.kind, 'label'), type: 'symbol', source,
           minzoom: definition.kind === 'track' ? 14 : 15,
@@ -636,7 +729,7 @@ export function App() {
             'text-allow-overlap': false,
           },
           paint: { 'text-color': '#334155', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
-        }, TRAIN_ROUTE_LINE)
+        })
       }
       // Draw live markers last, above infrastructure symbols, labels and routes.
       map.addSource(TRAIN_SOURCE_ID, {
@@ -667,18 +760,15 @@ export function App() {
         },
       })
       map.addLayer({ id: TRAIN_SELECTION_ID, type: 'circle', source: TRAIN_SOURCE_ID,
-        filter: ['==', ['get', 'trainNumber'], -1],
+        filter: ['==', ['get', 'trainKey'], ''],
         paint: { 'circle-pitch-scale': 'viewport', 'circle-radius': 13, 'circle-color': '#ffffff', 'circle-opacity': 0.15, 'circle-stroke-color': '#0f172a', 'circle-stroke-width': 2 } })
       map.getCanvas().style.cursor = 'default'
-      void refreshTrainLocations()
       syncAnimation.current = syncFrames
+      map.on('move', syncFrames)
       document.addEventListener('visibilitychange', syncFrames)
       syncFrames()
-      trainRefreshTimer = window.setInterval(() => void refreshTrainLocations(), 15_000)
       setReady(true)
-      updateCamera()
     })
-    map.on('moveend', updateCamera)
     map.on('error', (event) => {
       const message = event.error?.message
       if (message && !message.includes('Terrain')) setMapError(message)
@@ -688,28 +778,20 @@ export function App() {
       setLocationFailed(false)
       if (!map.getLayer(TRAIN_LAYER_ID)) return
       // Use the visible halo as the hit target. At stations several can overlap.
-      let trainFeature: MapGeoJSONFeature | undefined
+      let train: TrainLocation | undefined
       let nearest = Infinity
       for (const hit of map.queryRenderedFeatures(event.point, { layers: [TRAIN_PULSE_LAYER_ID] })) {
         if (hit.geometry.type !== 'Point') continue
+        const motion = motions.get(hit.properties.trainKey)
+        if (!motion) continue
         const distance = event.point.distSqr(map.project(hit.geometry.coordinates as Coordinates))
         if (distance < nearest) {
           nearest = distance
-          trainFeature = hit
+          train = motion.train
         }
       }
-      if (trainFeature?.geometry.type === 'Point') {
-        const properties = trainFeature.properties
-        const location: TrainLocation = {
-          accuracy: 0,
-          departureDate: String(properties?.departureDate),
-          isGpsLocation: properties?.isGpsLocation === true,
-          location: { coordinates: trainFeature.geometry.coordinates as [number, number], type: 'Point' },
-          speed: Number(properties?.speed ?? 0),
-          timestamp: String(properties?.timestamp),
-          trainNumber: Number(properties?.trainNumber),
-        }
-        selectTrain(motions.get(`${location.departureDate}/${location.trainNumber}`)?.train ?? location)
+      if (train) {
+        selectTrain(train)
         return
       }
       const visibleRailLayers = RAIL_LAYERS.filter((layer) => map.getLayer(layer))
@@ -779,8 +861,7 @@ export function App() {
       setHover(false, false)
     })
 
-    void fetch(`${DIGITRAFFIC_API}/metadata/stations`)
-      .then((response) => response.ok ? response.json() as Promise<Station[]> : Promise.reject(new Error('Stations unavailable')))
+    void loadStations()
       .then((stations) => {
         if (!disposed) setStationNames(new Map(stations.map((station) => [station.stationShortCode, station.stationName])))
       })
@@ -788,6 +869,8 @@ export function App() {
 
     return () => {
       disposed = true
+      feedRequest?.abort()
+      detailsRequest?.abort()
       map.getCanvas().removeEventListener('pointerdown', pauseCamera)
       map.getCanvas().removeEventListener('wheel', wheelCamera)
       map.getCanvas().removeEventListener('keydown', wheelCamera)
@@ -795,7 +878,9 @@ export function App() {
       window.removeEventListener('pointercancel', resumeCamera)
       window.removeEventListener('blur', resumeCamera)
       document.removeEventListener('visibilitychange', syncFrames)
+      map.off('move', syncFrames)
       syncAnimation.current = () => {}
+      updateInfraIcons.current = undefined
       cancelAnimationFrame(trainFrame)
       for (const marker of models.values()) marker.remove()
       if (trainRefreshTimer !== null) window.clearInterval(trainRefreshTimer)
@@ -946,7 +1031,7 @@ export function App() {
   useEffect(() => {
     const map = mapRef.current
     if (ready && map && infraMode === 'icon' && layers['infra-assets'] && screen === 'routes') {
-      updateInfraIcons(map, selectedInfra, alerts)
+      updateInfraIcons.current?.(selectedInfra, alerts)
     }
   }, [ready, infraMode, layers['infra-assets'], screen, selectedInfra, alerts])
 
@@ -989,6 +1074,7 @@ export function App() {
   const trainsVisible = layers['finland-trains']
   useEffect(() => {
     trainDisplay.current = trainsVisible ? trainMode : 'hidden'
+    syncAnimation.current()
     const map = mapRef.current
     if (!ready || !map) return
     for (const id of [TRAIN_LAYER_ID, TRAIN_PULSE_LAYER_ID]) {
@@ -1078,12 +1164,20 @@ export function App() {
     return () => { marker.remove() }
   }, [selectedInfra,selectedInfraCoordinates,demoTrain,selectedTrain?.archived,selectedTrain?.location])
 
-  const navigateToPlace = (place: Place) => {
+  const navigateToPlace = (place: SearchResult) => {
     const map = mapRef.current
     if (!map) return
     setMapTicket(null)
+    setLocationFailed(false)
     clearRailRef.current()
     setSelectedTrain(null)
+    if ('entity' in place) {
+      interaction.current.resumeAt = performance.now() + 1800
+      map.easeTo({center: place.coordinates, zoom: Math.max(16, map.getZoom()), pitch: Math.min(55, map.getPitch()), duration: 850})
+      setSelectedInfra(place.entity)
+      setSelectedInfraCoordinates(place.coordinates)
+      return
+    }
     if (place.bbox) map.fitBounds([[place.bbox[0], place.bbox[1]], [place.bbox[2], place.bbox[3]]], { padding: { top: 100, bottom: 60, left: 40, right: 40 }, maxZoom: 15, pitch: 48, bearing: 0, duration: 1200 })
     else map.flyTo({ center: place.center, zoom: 14, pitch: 48, bearing: 0, duration: 1200, essential: true })
   }
@@ -1176,7 +1270,7 @@ export function App() {
           <Button variant="ghost" aria-pressed={screen === 'tasks'} onClick={() => showBoard()}><Tabs size={20} weight="fill" /> {copy.tasks}</Button>
         </nav>
         {screen === 'routes' && <div className="map-toolbar">
-          <PlaceSearch onSelect={navigateToPlace} language={language} />
+          <PlaceSearch onSelect={navigateToPlace} language={language} infraLayers={searchLayers} />
           <Button variant="outline" size="icon" onClick={flyToInitialView} aria-label={copy.centerMap} title={copy.centerMap}><LocateFixed size={20} /></Button>
           <Button ref={layersButton} variant={panelOpen ? 'default' : 'outline'} size="icon" aria-label={copy.layers} title={copy.layers} aria-expanded={panelOpen} aria-controls="scene-panel" onClick={() => setPanelOpen(!panelOpen)}><Layers size={20} /></Button>
         </div>}
@@ -1188,11 +1282,8 @@ export function App() {
       <div hidden={screen !== 'routes'}>
       {(locationFailed || mapTicket) && <div role="status" className="map-lookup">{locationFailed ? copy.locationMissing : copy.locating}</div>}
       <div className="map-status-stack">
-        {layers['infra-assets'] && <InfraLegend language={language} />}
-        <div className="camera-readout" title={copy.mapCenter}>
-          <span>{camera.latitude.toFixed(4)}° N, {camera.longitude.toFixed(4)}° E</span>
-          <span>Z {camera.zoom.toFixed(1)} / {Math.round(camera.pitch)}°</span>
-        </div>
+        {!isMobile && layers['infra-assets'] && <InfraLegend language={language} />}
+        <CameraReadout map={ready ? mapRef.current : null} title={copy.mapCenter} />
       </div>
       {panelOpen && <aside ref={panel} id="scene-panel" aria-labelledby="scene-heading" className="scene-panel absolute right-4 top-[68px] z-50 flex w-[min(332px,calc(100vw-32px))] flex-col rounded-2xl border border-white/80 bg-white/95  backdrop-blur-md">
         <div className="flex items-start justify-between border-b border-slate-100 px-4 py-4">
@@ -1224,6 +1315,7 @@ export function App() {
                 )
               })}
             </div>
+            {isMobile && layers['infra-assets'] && <InfraLegend language={language} />}
             <fieldset className="mt-3" disabled={!layers['infra-assets']}>
               <legend className="mb-1.5 text-xs text-slate-500">{copy.infrastructureDisplay}</legend>
               <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
