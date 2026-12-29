@@ -16,6 +16,8 @@ import { Board, RequestAction, RequestForm, RequestHistory, RequestNotice } from
 import { readTickets, currentCondition, infraAlerts, moveTicket, sameAsset, storageKey, type Asset, type Ticket, type TrainLocation, type RailTarget, type Coordinates } from './lib/requests'
 import { DIGITRAFFIC_API, locateTicket, validPosition } from './lib/request-location'
 import { loadStations, loadTrainRoute } from './lib/train-route'
+import { buildStationDirectory } from './lib/stations'
+import { LABEL_LANGUAGE, withLabelLanguage } from './lib/map-labels'
 import { readSceneSettings, SETTINGS_KEY } from './lib/scene-settings'
 import { courseBetween, LocomotiveMarker } from './lib/locomotive'
 import { INFRA_ENTITIES, INFRA_HIT_LAYER_IDS, INFRA_LAYER_IDS, infraLayerId, infraSourceId,
@@ -235,7 +237,7 @@ export function App() {
   const selectRailRef = useRef<(rail: SelectedRail) => void>(() => {})
   const selectTrainRef = useRef<(fix: TrainLocation, archived: boolean) => void>(() => {})
   const liveTrainRef = useRef<(id: string) => TrainLocation | undefined>(() => undefined)
-  const [stationNames, setStationNames] = useState<Map<string, string>>(new Map())
+  const [stationDirectory, setStationDirectory] = useState(() => buildStationDirectory([]))
   const [trainFeedStatus, setTrainFeedStatus] = useState('Loading telemetry')
   const [infraStatus, setInfraStatus] = useState<InfraStatus>({ state: 'hidden' })
   const infraLayersRef = useRef(new Map<InfraKind, InfraLayer>())
@@ -367,7 +369,6 @@ export function App() {
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: '/rail-control-style.json',
       center: INITIAL_CAMERA.center,
       zoom: INITIAL_CAMERA.zoom,
       pitch: INITIAL_CAMERA.pitch,
@@ -377,6 +378,9 @@ export function App() {
       maxZoom: 19,
       attributionControl: false,
       cooperativeGestures: false,
+    })
+    map.setStyle('/rail-control-style.json', {
+      transformStyle: (_, style) => withLabelLanguage(style, initialSettings.language),
     })
     mapRef.current = map
     let pulseActive = false
@@ -863,7 +867,7 @@ export function App() {
 
     void loadStations()
       .then((stations) => {
-        if (!disposed) setStationNames(new Map(stations.map((station) => [station.stationShortCode, station.stationName])))
+        if (!disposed) setStationDirectory(buildStationDirectory(stations))
       })
       .catch(() => undefined)
 
@@ -988,6 +992,10 @@ export function App() {
       map.off('move', scheduleRefresh)
     }
   }, [layers['infra-assets']])
+
+  useEffect(() => {
+    if (ready) mapRef.current?.setGlobalStateProperty(LABEL_LANGUAGE, language)
+  }, [ready, language])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1217,7 +1225,7 @@ export function App() {
       setCreatedId(id)
     } else showBoard(id)
   }
-  const selectedTrainRoute = selectedTrain ? getRouteStops(selectedTrain.details, stationNames, language) : null
+  const selectedTrainRoute = selectedTrain ? getRouteStops(selectedTrain.details, stationDirectory.names[language], language) : null
   const selectedTrainLabel = selectedTrain?.details?.commuterLineID || selectedTrain?.details?.trainType || copy.train
   const selectedTrainDelay = selectedTrainRoute?.stops.find((stop) => (stop.liveEstimateTime ?? stop.estimatedTime) && stop.differenceInMinutes !== undefined)?.differenceInMinutes
 
@@ -1264,13 +1272,13 @@ export function App() {
       <div ref={mapContainer} className="absolute inset-0 map-surface" aria-label={copy.interactiveMap} />
 
       <header className="app-header">
-        <div className="brand"><img src={logo} alt={language==='ru'?'Релик':'Reliq'} /></div>
+        <div className="brand"><img src={isMobile ? '/reliq-mark.svg' : logo} alt={language==='ru'?'Релик':'Reliq'} /></div>
         <nav className="view-tabs" aria-label={copy.workspace}>
           <Button variant="ghost" aria-pressed={screen === 'routes'} onClick={() => {setScreen('routes');location.hash='routes'}}><Route size={20} /> {copy.routes}</Button>
           <Button variant="ghost" aria-pressed={screen === 'tasks'} onClick={() => showBoard()}><Tabs size={20} weight="fill" /> {copy.tasks}</Button>
         </nav>
         {screen === 'routes' && <div className="map-toolbar">
-          <PlaceSearch onSelect={navigateToPlace} language={language} infraLayers={searchLayers} />
+          <PlaceSearch onSelect={navigateToPlace} language={language} infraLayers={searchLayers} stations={stationDirectory} mobile={isMobile} />
           <Button variant="outline" size="icon" onClick={flyToInitialView} aria-label={copy.centerMap} title={copy.centerMap}><LocateFixed size={20} /></Button>
           <Button ref={layersButton} variant={panelOpen ? 'default' : 'outline'} size="icon" aria-label={copy.layers} title={copy.layers} aria-expanded={panelOpen} aria-controls="scene-panel" onClick={() => setPanelOpen(!panelOpen)}><Layers size={20} /></Button>
         </div>}
@@ -1281,10 +1289,11 @@ export function App() {
       {requestError && <p className="absolute bottom-4 right-4 z-50 rounded-lg bg-amber-100 p-3 text-xs" role="alert">{copy.settingsError}</p>}
       <div hidden={screen !== 'routes'}>
       {(locationFailed || mapTicket) && <div role="status" className="map-lookup">{locationFailed ? copy.locationMissing : copy.locating}</div>}
-      <div className="map-status-stack">
-        {!isMobile && layers['infra-assets'] && <InfraLegend language={language} />}
+      {/* Mobile reserves this area for the search and map controls. */}
+      {!isMobile && <div className="map-status-stack">
+        {layers['infra-assets'] && <InfraLegend language={language} />}
         <CameraReadout map={ready ? mapRef.current : null} title={copy.mapCenter} />
-      </div>
+      </div>}
       {panelOpen && <aside ref={panel} id="scene-panel" aria-labelledby="scene-heading" className="scene-panel absolute right-4 top-[68px] z-50 flex w-[min(332px,calc(100vw-32px))] flex-col rounded-2xl border border-white/80 bg-white/95  backdrop-blur-md">
         <div className="flex items-start justify-between border-b border-slate-100 px-4 py-4">
           <div>
@@ -1400,10 +1409,10 @@ export function App() {
         </div>
       </aside>}
 
-      <div className="absolute bottom-4 right-4 z-10 flex flex-col overflow-hidden rounded-xl border border-white/80 bg-white/95  backdrop-blur-md">
+      {!isMobile && <div className="absolute bottom-4 right-4 z-10 flex flex-col overflow-hidden rounded-xl border border-white/80 bg-white/95  backdrop-blur-md">
         <Button variant="ghost" size="icon" className="rounded-none border-b border-slate-100" onClick={() => zoomBy(1)} aria-label={copy.zoomIn}><Plus size={17} /></Button>
         <Button variant="ghost" size="icon" className="rounded-none" onClick={() => zoomBy(-1)} aria-label={copy.zoomOut}><Minus size={17} /></Button>
-      </div>
+      </div>}
 
       {selectedRail && mapRef.current && (
         <MapAnchor kind="rail" map={mapRef.current} coordinates={selectedRail.coordinates}>
@@ -1500,7 +1509,7 @@ export function App() {
       )}
 
       {mapError && (
-        <div className="absolute bottom-4 left-4 z-20 max-w-sm rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 ">
+        <div className="map-error absolute bottom-4 left-4 z-20 max-w-sm rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 ">
           {copy.mapLoadError} {mapError}
         </div>
       )}
@@ -1512,7 +1521,7 @@ export function App() {
           <i aria-hidden="true" style={{ transform: `scaleX(${infraStatus.completed / INFRA_ENTITIES.length})` }} />
         </div>
       ) : (
-        <div className="pointer-events-none absolute bottom-5 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 text-[10px] font-normal text-slate-500 sm:flex">
+        !isMobile && <div className="pointer-events-none absolute bottom-5 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 text-[10px] font-normal text-slate-500 sm:flex">
           <Expand size={12} /> {copy.scrollHelp}
         </div>
       )}

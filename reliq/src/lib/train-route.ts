@@ -1,8 +1,8 @@
 import type { FeatureCollection, LineString } from 'geojson'
+import type { Station } from './stations'
 
 const INFRA = 'https://rata.digitraffic.fi/infra-api/0.8'
 type InfraStation = { tunniste: string; uicKoodi: number }
-type Station = { stationShortCode: string; stationUICCode: number; stationName: string }
 let stationList: Promise<Station[]> | undefined
 let stationIds: Map<string, string> | undefined
 const routes = new Map<string, FeatureCollection<LineString>>()

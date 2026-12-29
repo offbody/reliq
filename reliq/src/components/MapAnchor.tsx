@@ -21,11 +21,15 @@ export function MapAnchor({ map, coordinates, kind, children }: Props) {
       const margin = Math.min(180, Math.max(132, (width - 32) / 2)) + 16
       const x = Math.min(Math.max(point.x, margin), width - margin)
       const y = Math.min(Math.max(point.y, 170), height - 28)
-      const below = y < (kind === 'infra' ? (window.innerHeight + 80) / 2 : 430)
+      const mobile = width <= 700
+      const aboveRoom = y - (mobile ? 68 : 88)
+      const belowRoom = height - y - (mobile ? 68 : 16)
+      const below = mobile ? belowRoom > aboveRoom : y < (kind === 'infra' ? (height + 80) / 2 : 430)
       node.style.transform = `translate3d(${x}px,${y}px,0)`
       if (node.dataset.below !== String(below)) node.dataset.below = String(below)
-      if (kind === 'infra') {
-        const room = Math.max(168, Math.floor((below ? window.innerHeight - y - 16 : y - 88) - 56))
+      if (kind === 'infra' || mobile) {
+        const offset = kind === 'infra' ? 56 : below ? 48 : 116
+        const room = Math.max(mobile ? 120 : 168, Math.floor((below ? belowRoom : aboveRoom) - offset))
         if (lastRoom !== room) node.style.setProperty('--room', room + 'px')
         lastRoom = room
       }

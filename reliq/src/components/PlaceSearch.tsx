@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { MapPin, MagnifyingGlass as Search } from '@phosphor-icons/react'
+import { MapPin, MagnifyingGlass as Search, Train } from '@phosphor-icons/react'
 import { Input } from '@/components/ui/input'
 import { translations, type Language } from '@/lib/i18n'
 import { infraLookup, rankInfra, searchInfra, searchInfraByCode, type InfraLayer, type InfraMatch } from '@/lib/infra-api'
 import { infraIconDataUri } from '@/lib/infra-icons'
+import { searchStations, type StationDirectory } from '@/lib/stations'
 
-type Place = { id: string; place_name: string; center: [number, number]; bbox?: [number, number, number, number] }
+type Place = { id: string; place_name: string; center: [number, number]; bbox?: [number, number, number, number]; stationCode?: string }
 export type SearchResult = Place | InfraMatch
 const resultKey = (item: SearchResult) => 'entity' in item ? item.entity.key : item.id
 const resultName = (item: SearchResult) => 'entity' in item ? item.entity.title : item.place_name
@@ -24,9 +25,11 @@ type Props = {
   onSelect: (result: SearchResult) => void
   language: Language
   infraLayers: InfraLayer[]
+  stations: StationDirectory
+  mobile: boolean
 }
 
-export function PlaceSearch({ onSelect, language, infraLayers }: Props) {
+export function PlaceSearch({ onSelect, language, infraLayers, stations, mobile }: Props) {
   const copy = translations[language]
   const [query, setQuery] = useState('')
   const [places, setPlaces] = useState<Place[]>([])
@@ -41,9 +44,32 @@ export function PlaceSearch({ onSelect, language, infraLayers }: Props) {
   // The map populates its layer cache progressively. Recheck local matches as
   // layers arrive without restarting the network debounce.
   const local = useMemo(() => expanded ? searchInfra(infraLayers, term) : [], [expanded, infraLayers, term])
-  const results: SearchResult[] = [...rankInfra([...remote, ...local], term), ...places]
-  const active = results.findIndex(item => resultKey(item) === selectedKey)
+  const stationMatches = useMemo(() => expanded ? searchStations(stations, term, language) : [], [stations, term, language, expanded])
   const isCode = !!infraLookup(term)
+  const infra = rankInfra([...remote, ...local], term)
+  const results: SearchResult[] = isCode ? [...infra, ...stationMatches, ...places] : [...stationMatches, ...infra, ...places]
+  const active = results.findIndex(item => resultKey(item) === selectedKey)
+
+  // Mobile keyboards can shrink the visual viewport without changing 100dvh.
+  useEffect(() => {
+    const viewport = window.visualViewport
+    const toolbar = input.current?.closest<HTMLElement>('.map-toolbar')
+    if (!mobile || !open || !viewport || !toolbar) return
+    const sync = () => {
+      const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+      toolbar.style.setProperty('--keyboard-height', `${covered}px`)
+      toolbar.style.setProperty('--visible-height', `${viewport.height}px`)
+    }
+    sync()
+    viewport.addEventListener('resize', sync)
+    viewport.addEventListener('scroll', sync)
+    return () => {
+      viewport.removeEventListener('resize', sync)
+      viewport.removeEventListener('scroll', sync)
+      toolbar.style.removeProperty('--keyboard-height')
+      toolbar.style.removeProperty('--visible-height')
+    }
+  }, [mobile, open])
 
   useEffect(() => {
     if (!expanded) return
@@ -112,12 +138,17 @@ export function PlaceSearch({ onSelect, language, infraLayers }: Props) {
           }
         }}
         className="h-11 w-full rounded-xl border border-input bg-background/95 py-2 pl-11 pr-14 text-xs md:text-xs text-neutral-800  outline-none backdrop-blur-md placeholder:text-neutral-400 focus:border-neutral-400 focus:ring-2 focus:ring-neutral-900/10"
-        placeholder={copy.searchPlaceholder} autoComplete="off" />
-      {expanded && <div className="absolute left-0 top-12 w-full overflow-hidden rounded-lg border border-neutral-200 bg-white">
+        placeholder={mobile ? copy.mobileSearchPlaceholder : copy.searchPlaceholder} autoComplete="off" />
+      {expanded && <div className="search-results absolute left-0 top-12 w-full overflow-hidden rounded-lg border border-neutral-200 bg-white">
         <ul id="place-suggestions" role="listbox" aria-label={copy.suggestedPlaces} className="max-h-[min(20rem,50dvh)] overflow-y-auto p-1">
           {results.map((place, index) => <li key={resultKey(place)} id={`place-${index}`} role="option" aria-selected={index === active}>
             <button type="button" tabIndex={-1} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(place)} className={`flex w-full items-center gap-2 rounded-md p-2 text-left text-xs leading-5 ${index === active ? 'bg-neutral-100' : 'hover:bg-neutral-50'}`}>
               {'entity' in place ? <InfraSuggestion item={place} language={language} /> :
+                place.stationCode ? <>
+                  <Train size={18} className="mx-[3px] shrink-0 text-neutral-500" aria-hidden="true" />
+                  <span className="min-w-0 truncate" title={place.place_name}>{place.place_name}</span>
+                  <span className="shrink-0 text-neutral-500">{place.stationCode}</span>
+                </> :
                 <><MapPin size={16} className="mx-1 shrink-0 text-neutral-500" /><span>{place.place_name}</span></>}
             </button>
           </li>)}

@@ -110,6 +110,7 @@
 .empty-column { display:flex; align-items:center; gap:8px; justify-content:center; padding:40px 0; color:#657287; font-size:13px }
 .issue[data-focused=true] { border-color:#8194b3 }
 @media(max-width:700px){
+ .rail-popover { max-height:var(--room) }
  .request-board { padding:76px 14px 14px }
  .board-heading h1 { font-size:24px }
  .board-heading small { font-size:11px; text-align:right }
@@ -124,8 +125,6 @@
  .app-header .view-tabs button { font-size:13px; gap:5px; padding-inline:8px }
 }
 @media(max-width:380px){
- .brand { padding-inline:6px }
- .brand img { max-width:76px }
  .app-header .view-tabs button { padding-inline:6px }
  .app-header .view-tabs button svg { width:16px }
 }
